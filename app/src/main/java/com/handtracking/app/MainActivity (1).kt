@@ -106,6 +106,11 @@ class MainActivity : AppCompatActivity() {
     private var webOutlineRadius = 0f
     private var webDownTime = 0L
 
+    // Qual site a janela da web mostra: YouTube (ícone vermelho) ou Chrome (4º ícone, Google).
+    // Cada um lembra a última página quando você troca de um para o outro.
+    private var webSite = SITE_YOUTUBE
+    private val siteUrl = arrayOfNulls<String>(2)
+
     // YouTube no modo VR Box (tela virtual copiada para os dois olhos).
     private var webTexture: WebTexture? = null
     private var vrWebWanted = false
@@ -290,9 +295,10 @@ class MainActivity : AppCompatActivity() {
         overlay.onVrWebWanted = { wanted -> updateVrWeb(wanted) }
         overlay.onVrWebTouch = { action, x, y -> webTexture?.touch(action, x, y) }
         overlay.onVoiceSearch = { runOnUiThread { toggleVoiceSearch() } }
+        overlay.onWebSite = { site -> switchWebSite(site) }
     }
 
-    // ---------------- Pesquisa por voz no YouTube ----------------
+    // ---------------- Pesquisa por voz (YouTube e Chrome) ----------------
 
     /** Pinça no microfone: começa a ouvir; se já estiver ouvindo, cancela. */
     private fun toggleVoiceSearch() {
@@ -359,7 +365,7 @@ class MainActivity : AppCompatActivity() {
                 if (text.isNullOrEmpty()) {
                     showVoiceMessage("Não entendi. Toque no microfone e tente de novo", 3, 3500)
                 } else {
-                    searchYoutube(text)
+                    searchWeb(text)
                 }
             }
 
@@ -395,9 +401,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Abre a busca do YouTube com o que você falou (no YouTube de verdade ou no virtual do VR Box). */
-    private fun searchYoutube(query: String) {
-        val url = "https://m.youtube.com/results?search_query=" + URLEncoder.encode(query, "UTF-8")
+    /** Página inicial de cada site da janela da web. */
+    private fun homeUrl(site: Int): String =
+        if (site == SITE_CHROME) "https://www.google.com/?hl=pt-BR" else "https://m.youtube.com"
+
+    /**
+     * Troca o site da janela da web (YouTube <-> Chrome): guarda a página de onde saiu e abre a do outro.
+     * Quem avisa é o HandOverlayView (onWebSite), sempre antes de mostrar a janela.
+     */
+    private fun switchWebSite(site: Int) {
+        if (site == webSite) return
+        val cur = if (vrMode) webTexture?.currentUrl() else if (webLoaded) webView.url else null
+        if (!cur.isNullOrEmpty() && cur != "about:blank") siteUrl[webSite] = cur
+        webSite = site
+        val target = siteUrl[site] ?: homeUrl(site)
+        pauseYoutube()
+        if (vrMode) {
+            webTexture?.loadUrl(target)       // se a tela virtual ainda não está ligada, ela abre este site ao ligar
+        } else if (webLoaded) {
+            webView.loadUrl(target)           // se a janela ainda não abriu, ela abre este site ao abrir
+        }
+    }
+
+    /** Abre a busca com o que você falou: no Google (Chrome) ou no YouTube, na janela de verdade ou na virtual do VR Box. */
+    private fun searchWeb(query: String) {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        val url = if (webSite == SITE_CHROME) "https://www.google.com/search?hl=pt-BR&q=" + enc
+        else "https://m.youtube.com/results?search_query=" + enc
         showVoiceMessage("Buscando: $query", 2, 2500)
         if (vrMode) {
             webTexture?.loadUrl(url)
@@ -475,20 +505,20 @@ class MainActivity : AppCompatActivity() {
             if (webView.visibility != View.VISIBLE) webView.visibility = View.VISIBLE
             if (!webLoaded) {
                 webLoaded = true
-                webView.loadUrl("https://m.youtube.com")
+                webView.loadUrl(siteUrl[webSite] ?: homeUrl(webSite))
             }
         }
     }
 
-    /** Liga ou desliga o YouTube do modo VR Box (a tela virtual que vai para os dois olhos). */
+    /** Liga ou desliga a web (YouTube ou Chrome) do modo VR Box (a tela virtual que vai para os dois olhos). */
     private fun updateVrWeb(wanted: Boolean) {
         if (wanted == vrWebWanted) return
         vrWebWanted = wanted
         if (wanted) {
             val wt = webTexture ?: WebTexture(this).also { webTexture = it }
             wt.onFrame = { overlay.setWebFrame(wt.latest) }
-            if (!wt.start()) {
-                Toast.makeText(this, "YouTube no VR Box não funcionou neste celular", Toast.LENGTH_LONG).show()
+            if (!wt.start(siteUrl[webSite] ?: homeUrl(webSite))) {
+                Toast.makeText(this, "A web no VR Box não funcionou neste celular", Toast.LENGTH_LONG).show()
             } else {
                 wt.setActive(true)
             }
@@ -498,7 +528,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Transforma a pinça em um toque de dedo no YouTube. */
+    /** Transforma a pinça em um toque de dedo na página (YouTube ou Chrome). */
     private fun sendWebTouch(action: Int, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) webDownTime = now
@@ -709,5 +739,7 @@ class MainActivity : AppCompatActivity() {
         var micAskedAtStart = false
         const val KEY_VR_MODE = "vr_mode"
         const val KEY_LENS = "lens_facing"
+        const val SITE_YOUTUBE = 0   // iguais aos do HandOverlayView (onWebSite)
+        const val SITE_CHROME = 1
     }
 }
