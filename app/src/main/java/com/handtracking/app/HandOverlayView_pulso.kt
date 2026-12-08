@@ -51,7 +51,7 @@ import kotlin.math.sqrt
  *    (pinça rápida = clique, pinça e arrastar = rolar).
  *  - Menu verde: configurações, em duas abas. "Mão": estilo da mão (normal ou Meta Quest).
  *    "Menu": formato da barra (horizontal, em arco ou vertical). As escolhas ficam salvas no aparelho.
- *  - Menu azul ("Jogos"): lista dos jogos (Blocos, Tiro e Física). A lista também sabe abrir jogos instalados no celular
+ *  - Menu azul ("Jogos"): lista dos jogos (Blocos, Tiro, Física e Robô). A lista também sabe abrir jogos instalados no celular
  *    (APK) pelo nome, se algum for acrescentado em appGameNames.
  *  - Jogo "Tiro" (teste), pela lista de Jogos: abre uma mesa 3D com a pistola deitada em cima. Leve a mão até
  *    a pistola e feche a mão toda em cima dela para pegá-la (um anel amarelo mostra quando a mão está no lugar).
@@ -66,6 +66,11 @@ import kotlin.math.sqrt
  *    e acompanha a mão; girar a mão gira o objeto); abrir a mão solta, e se a mão estava se mexendo ele sai
  *    arremessado. A física fica na classe PhysTable (no fim deste arquivo); os valores de atrito, quique e peso
  *    estão no começo dela e é só mudar os números. Fechar e abrir o menu de novo reinicia.
+ *  - Jogo "Robô" (teste), pela lista de Jogos: um robô azul fica parado na sua frente, no mundo (vire a cabeça e ele fica
+ *    no lugar). Faça o sinal de paz (✌: indicador e médio esticados) com as DUAS mãos e afaste uma da outra: o robô
+ *    se desmonta e as peças (inclusive as de dentro: núcleo, bateria, placa e engrenagem) ficam flutuando. Pegue as
+ *    peças com a pinça e leve de um lado para o outro (chegar a mão perto da câmera traz a peça para perto). Para montar
+ *    de novo: ✌ nas duas mãos e junte-as de volta. Os números do jogo (ROB_*) ficam no começo do companion object.
  *  - Menu amarelo: mini jogo 3D de empilhar blocos numa mesa. Pinça num bloco: ele sobe e você leva
  *    até onde quer (a marca amarela na mesa mostra onde ele vai cair); solta para cair. Para ver a mesa
  *    de outros lados: vire a cabeça (a mesa "gira" junto) ou faça pinça na mesa e arraste. O botão
@@ -397,24 +402,130 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
     private val physCX = FloatArray(4)
     private val physCZ = FloatArray(4)
 
+    // ---- Jogo do robô (teste): o robô desmonta quando você faz o sinal de paz (✌) com as DUAS mãos e afasta uma da outra ----
+    // Peças (índice: o que é): 0-1 pés, 2-3 pernas, 4 quadril, 5 tronco (trás), 6 tronco (frente), 7 núcleo, 8 bateria,
+    // 9 placa, 10 engrenagem, 11 pescoço, 12 cabeça, 13 antena, 14 ponta da antena, 15-16 ombros, 17-18 braços, 19-20 mãos.
+    // As peças de dentro (7 a 10) só aparecem quando o robô se abre. Medidas em "unidades do robô" (o robô montado tem
+    // ~0,6 de altura) e multiplicadas por ROB_SCALE na cena. Formas: 0 caixa, 1 cilindro em pé, 2 esfera, 3 engrenagem.
+    private val robShape = intArrayOf(0, 0, 1, 1, 0, 0, 0, 2, 0, 0, 3, 1, 0, 1, 2, 2, 2, 1, 1, 2, 2)
+    private val robW = floatArrayOf(
+        0.090f, 0.090f, 0.052f, 0.052f, 0.200f, 0.210f, 0.210f, 0.064f, 0.050f, 0.075f, 0.064f,
+        0.044f, 0.170f, 0.016f, 0.032f, 0.072f, 0.072f, 0.048f, 0.048f, 0.060f, 0.060f
+    )
+    private val robH = floatArrayOf(
+        0.036f, 0.036f, 0.105f, 0.105f, 0.050f, 0.180f, 0.180f, 0.064f, 0.090f, 0.080f, 0.064f,
+        0.030f, 0.125f, 0.050f, 0.032f, 0.072f, 0.072f, 0.110f, 0.110f, 0.060f, 0.060f
+    )
+    private val robD = floatArrayOf(
+        0.130f, 0.130f, 0.052f, 0.052f, 0.120f, 0.070f, 0.070f, 0.064f, 0.030f, 0.012f, 0.010f,
+        0.044f, 0.140f, 0.016f, 0.032f, 0.072f, 0.072f, 0.048f, 0.048f, 0.060f, 0.060f
+    )
+    private val robColor = intArrayOf(
+        Color.rgb(62, 66, 78), Color.rgb(62, 66, 78), Color.rgb(150, 156, 170), Color.rgb(150, 156, 170),
+        Color.rgb(54, 58, 70), Color.rgb(30, 144, 240), Color.rgb(30, 144, 240), Color.rgb(64, 224, 240),
+        Color.rgb(102, 187, 106), Color.rgb(38, 120, 92), Color.rgb(255, 167, 38), Color.rgb(120, 126, 140),
+        Color.rgb(240, 244, 250), Color.rgb(150, 156, 170), Color.rgb(239, 68, 68), Color.rgb(176, 182, 196),
+        Color.rgb(176, 182, 196), Color.rgb(170, 184, 214), Color.rgb(170, 184, 214), Color.rgb(82, 88, 100),
+        Color.rgb(82, 88, 100)
+    )
+    // Onde cada peça fica com o robô montado (x, y, z; o chão é y = 0) e desmontado.
+    private val robAX = floatArrayOf(
+        -0.058f, 0.058f, -0.058f, 0.058f, 0f, 0f, 0f, 0f, -0.045f, 0.030f, 0.040f,
+        0f, 0f, 0f, 0f, -0.138f, 0.138f, -0.145f, 0.145f, -0.145f, 0.145f
+    )
+    private val robAY = floatArrayOf(
+        0.018f, 0.018f, 0.0885f, 0.0885f, 0.166f, 0.281f, 0.281f, 0.290f, 0.260f, 0.290f, 0.245f,
+        0.386f, 0.4635f, 0.551f, 0.588f, 0.345f, 0.345f, 0.270f, 0.270f, 0.195f, 0.195f
+    )
+    private val robAZ = floatArrayOf(
+        0.012f, 0.012f, 0f, 0f, 0f, -0.035f, 0.035f, 0f, -0.010f, -0.020f, 0.010f,
+        0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f
+    )
+    private val robEX = floatArrayOf(
+        -0.20f, 0.20f, -0.20f, 0.20f, 0f, 0f, 0f, 0f, -0.065f, 0.072f, 0f,
+        0f, 0f, 0f, 0f, -0.27f, 0.27f, -0.31f, 0.31f, -0.34f, 0.34f
+    )
+    private val robEY = floatArrayOf(
+        0.035f, 0.035f, 0.125f, 0.125f, 0.215f, 0.375f, 0.375f, 0.415f, 0.330f, 0.335f, 0.325f,
+        0.500f, 0.600f, 0.720f, 0.775f, 0.420f, 0.420f, 0.310f, 0.310f, 0.200f, 0.200f
+    )
+    private val robEZ = floatArrayOf(
+        0.030f, 0.030f, 0f, 0f, 0f, -0.17f, 0.13f, -0.02f, -0.02f, -0.02f, 0f,
+        0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f
+    )
+    private var robotInit = false
+    private var robotLastMs = 0L
+    private val robLmX = FloatArray(MAX_HANDS * 21)          // pontos da mão em pixels da imagem (copiados a cada quadro)
+    private val robLmY = FloatArray(MAX_HANDS * 21)
+    private val robHandOk = BooleanArray(MAX_HANDS)          // a mão está na imagem neste quadro
+    private val robPeace = BooleanArray(MAX_HANDS)           // a mão está fazendo o sinal de paz
+    private val robPalmX = FloatArray(MAX_HANDS)             // centro da palma (pixels da imagem)
+    private val robPalmY = FloatArray(MAX_HANDS)
+    private val robHandS = FloatArray(MAX_HANDS)             // tamanho da mão (pulso até o nó do dedo médio)
+    private var robState = 0                                 // 0 = montado, 1 = desmontado
+    private var robExp = 0f                                  // quanto está desmontado agora (0 a 1; anda suave)
+    private var robActive = false                            // ✌ nas duas mãos, valendo
+    private var robBothSince = 0L                            // desde quando as duas mãos fazem ✌ (0 = não fazem)
+    private var robLostSince = 0L                            // desde quando o ✌ sumiu (0 = não sumiu)
+    private var robRatio = 0f                                // distância entre as mãos, em tamanhos de mão (suavizada)
+    private var robStartRatio = 0f                           // a mesma distância quando o ✌ começou a valer
+    private var robCloseRatio = 2f                           // de onde as mãos partiram ao desmontar (para montar de volta)
+    private var robChangeAt = 0L                             // quando montou/desmontou pela última vez
+    private var robHeld = -1                                 // peça que a pinça está segurando (-1 = nenhuma)
+    private var robGrabZc = 1f                               // distância da peça até a câmera ao pegar
+    private var robGrabSize = 1f                             // tamanho da mão ao pegar
+    private var robDepthK = 1f                               // quanto a mão chegou perto ou foi longe desde que pegou
+    private var robOffX = 0f                                 // diferença entre o centro da peça e a pinça ao pegar
+    private var robOffY = 0f
+    private var robOffZ = 0f
+    private val robFX = FloatArray(ROB_PARTS)                // onde cada peça fica quando desmontada (mundo da cena)
+    private val robFY = FloatArray(ROB_PARTS)
+    private val robFZ = FloatArray(ROB_PARTS)
+    private val robDX = FloatArray(ROB_PARTS)                // onde cada peça está agora
+    private val robDY = FloatArray(ROB_PARTS)
+    private val robDZ = FloatArray(ROB_PARTS)
+    private val robSX = FloatArray(ROB_PARTS)                // e na tela (x, y e distância até a câmera)
+    private val robSY = FloatArray(ROB_PARTS)
+    private val robSD = FloatArray(ROB_PARTS)
+    private val robOrder = IntArray(ROB_PARTS)
+    private val robPX = FloatArray(32)                       // pontos de um polígono na tela (área de trabalho)
+    private val robPY = FloatArray(32)
+    private val robGearPath = Path()
+    private val robLinePaint = Paint().apply {
+        isAntiAlias = true
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val robRingPaint = Paint().apply {
+        isAntiAlias = true
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        color = Color.rgb(64, 224, 240)
+    }
+    init {
+        buildRobotGear()
+    }
+
     // ---- App "Jogos": abre jogos (APK) que já estão instalados no celular ----
     private val appCtx: Context = context
     // Para pôr um jogo novo: acrescente o nome aqui, true se for do próprio app (e o menu que ele abre) ou false
     // se for um APK instalado no celular (e pedaços do nome dele em appGameKeys).
-    private val appGameNames = arrayOf("Blocos", "Tiro", "Física")                // nome mostrado
-    private val appGameBuiltIn = booleanArrayOf(true, true, true)             // true = jogo do próprio app (abre aqui dentro)
-    private val appGameMenu = intArrayOf(GAME_ICON, SHOOT_MENU, PHYS_MENU)    // menu que o jogo do app abre
+    private val appGameNames = arrayOf("Blocos", "Tiro", "Física", "Robô")        // nome mostrado
+    private val appGameBuiltIn = booleanArrayOf(true, true, true, true)       // true = jogo do próprio app (abre aqui dentro)
+    private val appGameMenu = intArrayOf(GAME_ICON, SHOOT_MENU, PHYS_MENU, ROBOT_MENU)  // menu que o jogo do app abre
     private val appGameKeys = arrayOf(                                        // jeitos de o nome aparecer no celular (só para APKs)
+        emptyArray<String>(),
         emptyArray<String>(),
         emptyArray<String>(),
         emptyArray<String>()
     )
     private val appGameIntent = arrayOfNulls<Intent>(appGameNames.size)       // como abrir (null = não instalado)
-    private val tileL = FloatArray(3)
+    private val tileL = FloatArray(4)
     private var tileT = 0f
     private var tileW = 0f
     private var tileH = 0f
-    private val tileTouch = BooleanArray(3)
+    private val tileTouch = BooleanArray(4)
     private var tileHeld = -1
 
     // ---- Janelas de vidro: ••• em cima, bolinha e barrinha embaixo, inclinação e vidro fosco ----
@@ -823,7 +934,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         notifyWebPanel(iw, ih)
 
         // O jogo precisa redesenhar sempre (os blocos caem sozinhos).
-        if (isGameOpen() || animating || openMenu == SHOOT_MENU || openMenu == PHYS_MENU || depthSettling ||
+        if (isGameOpen() || animating || openMenu == SHOOT_MENU || openMenu == PHYS_MENU || openMenu == ROBOT_MENU || depthSettling ||
             SystemClock.uptimeMillis() < depthShowUntil
         ) postInvalidateOnAnimation()
     }
@@ -835,7 +946,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
     private fun isGameOpen(): Boolean = openMenu == GAME_ICON
 
     /** Menus que mostram uma mesa 3D: o jogo de blocos, o de tiro e o de física. */
-    private fun isTableMenu(m: Int): Boolean = m == GAME_ICON || m == SHOOT_MENU || m == PHYS_MENU
+    private fun isTableMenu(m: Int): Boolean = m == GAME_ICON || m == SHOOT_MENU || m == PHYS_MENU || m == ROBOT_MENU
 
     /** Um jogo de mesa está aberto: a mesa aparece na frente de você, sem janela, e a barra de ícones some. */
     private fun isTableOpen(): Boolean = isTableMenu(openMenu)
@@ -1232,12 +1343,12 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         val prevMenu = openMenu
         openMenu = target
         popFor = -1
-        val wasTable = prevMenu == GAME_ICON || prevMenu == SHOOT_MENU || prevMenu == PHYS_MENU
+        val wasTable = isTableMenu(prevMenu)
         if (wasTable && !isTableOpen()) anchorsPending = true                       // a barra volta para a sua frente
         if (isTableOpen()) headRefReady = false                                     // olhar daqui é o lado "de frente"
-        if (openMenu == SHOOT_MENU || openMenu == PHYS_MENU) {
-            // A mesa do tiro e a da física sempre abrem no ângulo inicial, com os objetos no lugar.
-            if (openMenu == SHOOT_MENU) resetShoot() else resetPhys()
+        if (openMenu == SHOOT_MENU || openMenu == PHYS_MENU || openMenu == ROBOT_MENU) {
+            // A mesa do tiro, a da física e o robô sempre abrem no ângulo inicial, com tudo no lugar.
+            if (openMenu == SHOOT_MENU) resetShoot() else if (openMenu == PHYS_MENU) resetPhys() else resetRobot()
         }
         if (openMenu == GAMES_ICON) scanGames()                                     // vê de novo o que está instalado
         if (isTableOpen()) {
@@ -1459,7 +1570,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         for (o in 0 until OPT_MAX) optTouch[o] = false
         tabTouch[0] = false
         tabTouch[1] = false
-        for (g in 0 until 3) tileTouch[g] = false
+        for (g in appGameNames.indices) tileTouch[g] = false
         pillTouch[0] = false
         pillTouch[1] = false
         popTouch[0] = false
@@ -1472,6 +1583,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         var handleTouch = false
         var pHandleTouch = false
         pinchCount = 0
+        for (h in 0 until MAX_HANDS) robHandOk[h] = false
         var seenHands = 0
 
         val res = result
@@ -1479,6 +1591,14 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             for (hand in res.landmarks()) {
                 val hIdx = seenHands++
                 if (hand.size <= MIDDLE_MCP) continue
+                if (openMenu == ROBOT_MENU && hand.size >= 21 && hIdx < MAX_HANDS) {
+                    // O jogo do robô usa todos os pontos da mão (em pixels da imagem) para ver o sinal de paz.
+                    for (k in 0 until 21) {
+                        robLmX[hIdx * 21 + k] = hand[k].x() * iw
+                        robLmY[hIdx * 21 + k] = hand[k].y() * ih
+                    }
+                    robHandOk[hIdx] = true
+                }
                 if (hand.size >= 21 && hIdx < MAX_HANDS && (openMenu == SHOOT_MENU || openMenu == PHYS_MENU)) {
                     for (k in 0 until 21) {
                         gunTmpX[k] = hand[k].x() * iw
@@ -1577,6 +1697,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         }
         if (openMenu == SHOOT_MENU) stepShoot(iw, ih, seenHands) else resetShoot()
         if (openMenu == PHYS_MENU) stepPhys(iw, ih, seenHands) else physInit = false
+        if (openMenu == ROBOT_MENU) stepRobot(iw, ih, seenHands) else robotInit = false
 
         if ((grabbed == GAME_BLOCK || grabbed == GAME_RESET || grabbed == GAME_ORBIT) &&
             (!isGameOpen() || (grabbed == GAME_BLOCK && gameHeld < 0))
@@ -1585,6 +1706,10 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             gameHeld = -1
         }
         if (grabbed == TABLE_BACK && !isTableOpen()) grabbed = NONE
+        if (grabbed == ROBOT_PART && (openMenu != ROBOT_MENU || robHeld < 0)) {
+            grabbed = NONE
+            robHeld = -1
+        }
         if (grabbed == PANEL_CORNER && (openMenu == NONE || isTableOpen())) grabbed = NONE
         if (grabbed == MIC_BTN && (!isWebOpen() || isTableOpen())) grabbed = NONE
         if (grabbed == APP_TILE && (openMenu != GAMES_ICON || tileHeld < 0)) {
@@ -1731,6 +1856,17 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                         bestIdx = p
                         break
                     }
+                    if (openMenu == ROBOT_MENU) {
+                        // Jogo do robô: pinça numa peça (com o robô desmontado).
+                        val rp = pickRobotPart(pinchX[p], pinchY[p])
+                        if (rp >= 0) {
+                            best = ROBOT_PART
+                            bestIdx = p
+                            robHeld = rp
+                            break
+                        }
+                        continue
+                    }
                     if (!isGameOpen()) continue
                     if (abs(pinchX[p] - resetCX) <= resetR * 1.4f && abs(pinchY[p] - resetCY) <= resetR * 1.4f) {
                         best = GAME_RESET
@@ -1793,6 +1929,13 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                             holdDZ = 0f
                         }
                     }
+                    ROBOT_PART -> {
+                        grabOffsetX = 0f
+                        grabOffsetY = 0f
+                        lastGameX = pinchX[bestIdx]
+                        lastGameY = pinchY[bestIdx]
+                        startRobotDrag(pinchX[bestIdx], pinchY[bestIdx], pinchSize[bestIdx])
+                    }
                     GAME_ORBIT -> {
                         grabOffsetX = 0f
                         grabOffsetY = 0f
@@ -1850,6 +1993,9 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 }
                 if (grabbed == GAME_BLOCK) {
                     gameHeld = -1   // soltou: o bloco cai
+                }
+                if (grabbed == ROBOT_PART) {
+                    robHeld = -1    // soltou: a peça fica flutuando onde está
                 }
                 if (grabbed == SET_OPT) {
                     if (optHeld >= 0 && !tapCancelled &&
@@ -1910,7 +2056,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                         expectedX = panelLeft + panelW - resizeOffX
                         expectedY = panelTop + panelH - resizeOffY
                     }
-                    GAME_BLOCK, GAME_ORBIT -> {
+                    GAME_BLOCK, GAME_ORBIT, ROBOT_PART -> {
                         expectedX = lastGameX
                         expectedY = lastGameY
                     }
@@ -1994,6 +2140,11 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                             gCZ[b] = (hit2[1] + holdDZ).coerceIn(-lz, lz)
                         }
                     }
+                    ROBOT_PART -> {
+                        lastGameX = pinchX[idx]
+                        lastGameY = pinchY[idx]
+                        dragRobot(pinchX[idx], pinchY[idx], pinchSize[idx])
+                    }
                     GAME_ORBIT -> {
                         lastGameX = pinchX[idx]
                         lastGameY = pinchY[idx]
@@ -2057,7 +2208,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             val st = iconState[i]
             val targetScale = if (st == 2) 1.22f else if (st == 1) 1.12f else 1f
             val targetGlow = if (st == 0) 0f else 1f
-            val targetDot = if (openMenu == i || (i == GAMES_ICON && (openMenu == GAME_ICON || openMenu == SHOOT_MENU || openMenu == PHYS_MENU))) 1f else 0f
+            val targetDot = if (openMenu == i || (i == GAMES_ICON && isTableOpen())) 1f else 0f
             iconScale[i] += (targetScale - iconScale[i]) * kIcon
             iconGlow[i] += (targetGlow - iconGlow[i]) * kIcon
             iconDot[i] += (targetDot - iconDot[i]) * kIcon
@@ -2745,6 +2896,8 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 drawPistolPreview(canvas, cx, tileT + tileH * 0.37f, tileH * 0.075f, 0.6f, 0.32f)
             } else if (appGameMenu[g] == PHYS_MENU) {
                 drawPhysPreview(canvas, cx, tileT + tileH * 0.37f, tileH * 0.13f)
+            } else if (appGameMenu[g] == ROBOT_MENU) {
+                drawRobotPreview(canvas, cx, tileT + tileH * 0.40f, tileH * 0.115f)
             } else if (appGameBuiltIn[g]) {
                 glyphCube(canvas, cx, tileT + tileH * 0.36f, tileH * 0.34f)
             } else {
@@ -2755,7 +2908,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             canvas.drawText(appGameNames[g], cx, tileT + tileH * 0.76f, thinPaint)
             thinPaint.textSize = bw * 0.031f
             thinPaint.color = Color.argb(200, 255, 255, 255)
-            val status = if (appGameMenu[g] == SHOOT_MENU || appGameMenu[g] == PHYS_MENU) "Teste" else if (appGameBuiltIn[g]) "Jogar" else if (ok) "Abrir" else "Não instalado"
+            val status = if (appGameMenu[g] == SHOOT_MENU || appGameMenu[g] == PHYS_MENU || appGameMenu[g] == ROBOT_MENU) "Teste" else if (appGameBuiltIn[g]) "Jogar" else if (ok) "Abrir" else "Não instalado"
             canvas.drawText(status, cx, tileT + tileH * 0.92f, thinPaint)
             thinPaint.color = Color.WHITE
         }
@@ -3714,6 +3867,583 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         thinPaint.color = Color.WHITE
     }
 
+    // ---------- jogo do robô (teste) ----------
+
+    /** Engrenagem de raio 1 (9 dentes), desenhada de frente; é escalada e girada na hora de desenhar. */
+    private fun buildRobotGear() {
+        robGearPath.reset()
+        val teeth = 9
+        val step = TWO_PI_F / teeth
+        val da = floatArrayOf(-0.30f, -0.18f, 0.18f, 0.30f)
+        val dr = floatArrayOf(0.76f, 1f, 1f, 0.76f)
+        var first = true
+        for (k in 0 until teeth) {
+            for (j in 0 until 4) {
+                val a = k * step + da[j] * step
+                val px = cos(a) * dr[j]
+                val py = sin(a) * dr[j]
+                if (first) {
+                    robGearPath.moveTo(px, py)
+                    first = false
+                } else {
+                    robGearPath.lineTo(px, py)
+                }
+            }
+        }
+        robGearPath.close()
+    }
+
+    /** Volta o robô para montado, no lugar, e prepara onde cada peça fica quando desmontada. */
+    private fun resetRobot() {
+        robotInit = true
+        robotLastMs = 0L
+        robState = 0
+        robExp = 0f
+        robActive = false
+        robBothSince = 0L
+        robLostSince = 0L
+        robRatio = 0f
+        robStartRatio = 0f
+        robCloseRatio = 2f
+        robChangeAt = 0L
+        robHeld = -1
+        robDepthK = 1f
+        for (h in 0 until MAX_HANDS) robPeace[h] = false
+        for (i in 0 until ROB_PARTS) {
+            robDX[i] = robAX[i] * ROB_SCALE
+            robDY[i] = robAY[i] * ROB_SCALE
+            robDZ[i] = robAZ[i] * ROB_SCALE + ROB_Z
+            robSD[i] = -1f
+        }
+        robDefaultFree()
+    }
+
+    /** Cada peça vai para o seu lugar de "desmontado" (o robô se abre sempre do mesmo jeito). */
+    private fun robDefaultFree() {
+        for (i in 0 until ROB_PARTS) {
+            robFX[i] = robEX[i] * ROB_SCALE
+            robFY[i] = robEY[i] * ROB_SCALE
+            robFZ[i] = robEZ[i] * ROB_SCALE + ROB_Z
+        }
+    }
+
+    /** Distância do ponto k da mão (que começa em b) até o pulso, em pixels da imagem. */
+    private fun robDist(b: Int, k: Int): Float = hypot(robLmX[b + k] - robLmX[b], robLmY[b + k] - robLmY[b])
+
+    /**
+     * A mão h faz o sinal de paz (✌)? Indicador e médio esticados (a ponta bem mais longe do pulso que a junta do meio)
+     * e anelar e mindinho dobrados. O polegar não importa. Só usa distâncias na imagem, então não depende de z.
+     */
+    private fun robIsPeace(h: Int): Boolean {
+        val b = h * 21
+        val hs = robDist(b, MIDDLE_MCP)
+        if (hs < 8f) return false
+        val indexUp = robDist(b, 8) > robDist(b, 6) * 1.12f && robDist(b, 8) > hs * 1.5f
+        val middleUp = robDist(b, 12) > robDist(b, 10) * 1.12f && robDist(b, 12) > hs * 1.6f
+        val ringDown = robDist(b, 16) < robDist(b, 14) * 1.06f
+        val pinkyDown = robDist(b, 20) < robDist(b, 18) * 1.06f
+        return indexUp && middleUp && ringDown && pinkyDown
+    }
+
+    /**
+     * Um passo do jogo do robô: câmera, sinal de paz nas duas mãos, montar/desmontar e posição de cada peça.
+     * Desmontar: ✌ nas duas mãos e afastar uma da outra (ROB_SPREAD tamanhos de mão); as peças acompanham o afastar
+     * um pouco e, passando do ponto, voam para o lugar de desmontado. Montar: ✌ nas duas mãos e juntar de volta
+     * (até ROB_NEAR tamanhos de mão de onde as mãos estavam ao desmontar).
+     */
+    private fun stepRobot(iw: Float, ih: Float, seenHands: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (!robotInit) resetRobot()
+        val dt = if (robotLastMs == 0L) 0.016f else ((now - robotLastMs) / 1000f).coerceIn(0.001f, 0.05f)
+        robotLastMs = now
+        updateGameCamera(dt, iw, ih)
+
+        // Quem faz o sinal de paz?
+        var cnt = 0
+        var ha = -1
+        var hb = -1
+        for (h in 0 until MAX_HANDS) {
+            val ok = h < seenHands && robHandOk[h]
+            robPeace[h] = ok && robIsPeace(h)
+            if (ok) {
+                val b = h * 21
+                robHandS[h] = robDist(b, MIDDLE_MCP)
+                robPalmX[h] = (robLmX[b] + robLmX[b + 5] + robLmX[b + 9] + robLmX[b + 13] + robLmX[b + 17]) / 5f
+                robPalmY[h] = (robLmY[b] + robLmY[b + 5] + robLmY[b + 9] + robLmY[b + 13] + robLmY[b + 17]) / 5f
+            }
+            if (robPeace[h]) {
+                cnt++
+                if (ha < 0) ha = h else if (hb < 0) hb = h
+            }
+        }
+        if (cnt >= 2 && ha >= 0 && hb >= 0) {
+            val sz = max(1f, (robHandS[ha] + robHandS[hb]) / 2f)
+            val sep = hypot(robPalmX[ha] - robPalmX[hb], robPalmY[ha] - robPalmY[hb]) / sz
+            if (robBothSince == 0L) {
+                robBothSince = now
+                robRatio = sep
+            } else {
+                robRatio += (sep - robRatio) * 0.5f
+            }
+            robLostSince = 0L
+        } else if (robBothSince != 0L) {
+            // A detecção falha de vez em quando: o ✌ pode sumir por um instante sem cancelar.
+            if (robLostSince == 0L) robLostSince = now
+            if (now - robLostSince > ROB_LOST_MS) {
+                robBothSince = 0L
+                robLostSince = 0L
+            }
+        }
+        val wasActive = robActive
+        robActive = robBothSince != 0L && now - robBothSince >= ROB_HOLD_MS
+        if (robActive && !wasActive) robStartRatio = robRatio
+
+        var previewTarget = 0f
+        if (robActive) {
+            if (robState == 0) {
+                val rel = robRatio - robStartRatio
+                previewTarget = (rel / ROB_SPREAD).coerceIn(0f, 1f) * 0.5f      // as peças já começam a se soltar
+                if (rel >= ROB_SPREAD && now - robChangeAt > 700L) {
+                    robState = 1
+                    robChangeAt = now
+                    robCloseRatio = robStartRatio
+                    robDepthK = 1f
+                    robDefaultFree()
+                }
+            } else if (robHeld < 0 && robRatio <= robCloseRatio + ROB_NEAR && now - robChangeAt > 900L) {
+                robState = 0
+                robChangeAt = now
+                robStartRatio = robRatio       // para afastar de novo é preciso afastar mais um pouco a partir daqui
+            }
+        }
+        val target = if (robState == 1) 1f else previewTarget
+        robExp += (target - robExp) * min(1f, dt * ROB_EASE)
+        if (abs(target - robExp) < 0.002f) robExp = target
+
+        // Onde cada peça está agora (entre o lugar de montado e o de desmontado) e onde aparece na tela.
+        val e = robExp
+        val tsec = now / 1000f
+        for (i in 0 until ROB_PARTS) {
+            val ax = robAX[i] * ROB_SCALE
+            val ay = robAY[i] * ROB_SCALE
+            val az = robAZ[i] * ROB_SCALE + ROB_Z
+            robDX[i] = ax + (robFX[i] - ax) * e
+            robDY[i] = ay + (robFY[i] - ay) * e
+            robDZ[i] = az + (robFZ[i] - az) * e
+            if (i != robHeld) robDY[i] += sin(tsec * 1.7f + i * 0.9f) * ROB_BOB * e      // as peças balançam no ar
+            robSD[i] = gameProject(robDX[i], robDY[i], robDZ[i], sp)
+            robSX[i] = sp[0]
+            robSY[i] = sp[1]
+        }
+    }
+
+    /** Raio (na cena) da área de pegar da peça i. */
+    private fun robPartRadius(i: Int): Float {
+        val m = if (robShape[i] == 0) max(robW[i], max(robH[i], robD[i])) / 2f else max(robW[i], robH[i]) / 2f
+        return m * ROB_SCALE
+    }
+
+    /** Qual peça está debaixo da pinça (px, py)? Só dá para pegar com o robô desmontado. -1 = nenhuma. */
+    private fun pickRobotPart(px: Float, py: Float): Int {
+        if (robState != 1 || robExp < 0.85f) return -1
+        var best = -1
+        var bestScore = Float.MAX_VALUE
+        val minR = max(panelW, panelH) * ROB_PICK_R
+        for (i in 0 until ROB_PARTS) {
+            val zc = robSD[i]
+            if (zc <= 0f) continue
+            val hitR = max(vpF * robPartRadius(i) / zc * 1.15f, minR)
+            val d = hypot(px - robSX[i], py - robSY[i])
+            if (d <= hitR) {
+                val score = d / hitR + zc * 0.02f
+                if (score < bestScore) {
+                    best = i
+                    bestScore = score
+                }
+            }
+        }
+        return best
+    }
+
+    /** Começou a segurar a peça robHeld com a pinça em (px, py): guarda a que distância ela está e a diferença até a pinça. */
+    private fun startRobotDrag(px: Float, py: Float, handSize: Float) {
+        val p = robHeld
+        if (p < 0) return
+        robGrabZc = max(0.3f, robSD[p])
+        robGrabSize = max(1f, handSize)
+        robDepthK = 1f
+        val a = (px - vpCX) / vpF
+        val b = -(py - vpCY) / vpF
+        robOffX = robDX[p] - (camE[0] + robGrabZc * (camF[0] + a * camR[0] + b * camU[0]))
+        robOffY = robDY[p] - (camE[1] + robGrabZc * (camF[1] + a * camR[1] + b * camU[1]))
+        robOffZ = robDZ[p] - (camE[2] + robGrabZc * (camF[2] + a * camR[2] + b * camU[2]))
+    }
+
+    /**
+     * Leva a peça segurada até a pinça (px, py), na mesma distância da câmera de quando você pegou. Chegar a mão perto
+     * da câmera (a mão fica maior) traz a peça para perto; afastar a mão (a mão fica menor) manda a peça para longe.
+     */
+    private fun dragRobot(px: Float, py: Float, handSize: Float) {
+        val p = robHeld
+        if (p < 0 || robState != 1) return
+        val k = (robGrabSize / max(1f, handSize)).coerceIn(0.5f, 1.8f)
+        robDepthK += (k - robDepthK) * 0.2f
+        val zc = (robGrabZc * robDepthK).coerceIn(0.35f, 2.4f)
+        val a = (px - vpCX) / vpF
+        val b = -(py - vpCY) / vpF
+        robFX[p] = (camE[0] + zc * (camF[0] + a * camR[0] + b * camU[0]) + robOffX).coerceIn(-0.9f, 0.9f)
+        robFY[p] = (camE[1] + zc * (camF[1] + a * camR[1] + b * camU[1]) + robOffY).coerceIn(0.04f, 1.2f)
+        robFZ[p] = (camE[2] + zc * (camF[2] + a * camR[2] + b * camU[2]) + robOffZ).coerceIn(-0.8f, 0.9f)
+    }
+
+    // ---------- desenho do robô ----------
+
+    /** Cor da peça com o brilho f e a transparência alpha (0 a 255). */
+    private fun robRgb(c: Int, f: Float, alpha: Int): Int = Color.argb(
+        alpha.coerceIn(0, 255),
+        min(255, (Color.red(c) * f).toInt()),
+        min(255, (Color.green(c) * f).toInt()),
+        min(255, (Color.blue(c) * f).toInt())
+    )
+
+    /** Brilho de uma face com a normal (nx, ny, nz): a luz vem de cima, da frente e da direita. */
+    private fun robLight(nx: Float, ny: Float, nz: Float): Float =
+        0.70f + 0.45f * max(0f, nx * 0.35f + ny * 0.80f + nz * 0.50f)
+
+    private fun robSmooth(a: Float, b: Float, v: Float): Float {
+        val t = ((v - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Transparência da peça i: as de dentro aparecem aos poucos e o tronco fica quase de vidro quando aberto. */
+    private fun robAlpha(i: Int): Int = when (i) {
+        5, 6 -> (255f - 125f * robSmooth(0.2f, 0.9f, robExp)).toInt()
+        7, 8, 9, 10 -> (255f * robSmooth(0.12f, 0.55f, robExp)).toInt()
+        else -> 255
+    }
+
+    /** Um quadrilátero da cena com cor, transparência e brilho; contorno fino escuro. */
+    private fun robQuad(
+        canvas: Canvas, color: Int, alpha: Int, f: Float,
+        x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float,
+        x2: Float, y2: Float, z2: Float, x3: Float, y3: Float, z3: Float
+    ) {
+        val a = setQuadPoint(0, x0, y0, z0)
+        val b = setQuadPoint(1, x1, y1, z1)
+        val c = setQuadPoint(2, x2, y2, z2)
+        val d = setQuadPoint(3, x3, y3, z3)
+        if (!(a && b && c && d)) return
+        facePath.reset()
+        facePath.moveTo(pq[0], pq[1])
+        facePath.lineTo(pq[2], pq[3])
+        facePath.lineTo(pq[4], pq[5])
+        facePath.lineTo(pq[6], pq[7])
+        facePath.close()
+        fillPaint.color = robRgb(color, f, alpha)
+        canvas.drawPath(facePath, fillPaint)
+        robLinePaint.color = Color.argb(alpha * 150 / 255, 8, 12, 28)
+        canvas.drawPath(facePath, robLinePaint)
+    }
+
+    /** O polígono de n pontos em robPX/robPY, preenchido. */
+    private fun robPoly(canvas: Canvas, color: Int, alpha: Int, f: Float, n: Int) {
+        facePath.reset()
+        facePath.moveTo(robPX[0], robPY[0])
+        for (k in 1 until n) facePath.lineTo(robPX[k], robPY[k])
+        facePath.close()
+        fillPaint.color = robRgb(color, f, alpha)
+        canvas.drawPath(facePath, fillPaint)
+        robLinePaint.color = Color.argb(alpha * 150 / 255, 8, 12, 28)
+        canvas.drawPath(facePath, robLinePaint)
+    }
+
+    /** Círculo horizontal (y fixo) de n pontos, na tela, em robPX/robPY. false se algum ponto fica atrás da câmera. */
+    private fun robRing(x: Float, y: Float, z: Float, r: Float, n: Int): Boolean {
+        for (k in 0 until n) {
+            val a = k * TWO_PI_F / n
+            if (gameProject(x + r * cos(a), y, z + r * sin(a), sp) <= 0f) return false
+            robPX[k] = sp[0]
+            robPY[k] = sp[1]
+        }
+        return true
+    }
+
+    /** Caixa reta: só as faces que olham para a câmera (nenhuma esconde a outra, então a ordem não importa). */
+    private fun robBox(canvas: Canvas, x: Float, y: Float, z: Float, w: Float, h: Float, d: Float, color: Int, alpha: Int) {
+        val hx = w / 2f
+        val hy = h / 2f
+        val hz = d / 2f
+        if (camE[0] > x + hx) robQuad(canvas, color, alpha, robLight(1f, 0f, 0f),
+            x + hx, y - hy, z + hz, x + hx, y - hy, z - hz, x + hx, y + hy, z - hz, x + hx, y + hy, z + hz)
+        if (camE[0] < x - hx) robQuad(canvas, color, alpha, robLight(-1f, 0f, 0f),
+            x - hx, y - hy, z - hz, x - hx, y - hy, z + hz, x - hx, y + hy, z + hz, x - hx, y + hy, z - hz)
+        if (camE[1] > y + hy) robQuad(canvas, color, alpha, robLight(0f, 1f, 0f),
+            x - hx, y + hy, z + hz, x + hx, y + hy, z + hz, x + hx, y + hy, z - hz, x - hx, y + hy, z - hz)
+        if (camE[1] < y - hy) robQuad(canvas, color, alpha, robLight(0f, -1f, 0f),
+            x - hx, y - hy, z - hz, x + hx, y - hy, z - hz, x + hx, y - hy, z + hz, x - hx, y - hy, z + hz)
+        if (camE[2] > z + hz) robQuad(canvas, color, alpha, robLight(0f, 0f, 1f),
+            x - hx, y - hy, z + hz, x + hx, y - hy, z + hz, x + hx, y + hy, z + hz, x - hx, y + hy, z + hz)
+        if (camE[2] < z - hz) robQuad(canvas, color, alpha, robLight(0f, 0f, -1f),
+            x + hx, y - hy, z - hz, x - hx, y - hy, z - hz, x - hx, y + hy, z - hz, x + hx, y + hy, z - hz)
+    }
+
+    /** Cilindro em pé (um prisma de 14 lados): só os lados que olham para a câmera, mais a tampa de cima. */
+    private fun robCyl(canvas: Canvas, x: Float, y: Float, z: Float, r: Float, h: Float, color: Int, alpha: Int) {
+        val n = 14
+        val y0 = y - h / 2f
+        val y1 = y + h / 2f
+        for (k in 0 until n) {
+            val a0 = k * TWO_PI_F / n
+            val a1 = (k + 1) * TWO_PI_F / n
+            val nx = cos((a0 + a1) / 2f)
+            val nz = sin((a0 + a1) / 2f)
+            if ((camE[0] - x) * nx + (camE[2] - z) * nz <= r * 0.975f) continue
+            robQuad(canvas, color, alpha, robLight(nx, 0f, nz),
+                x + r * cos(a0), y0, z + r * sin(a0), x + r * cos(a1), y0, z + r * sin(a1),
+                x + r * cos(a1), y1, z + r * sin(a1), x + r * cos(a0), y1, z + r * sin(a0))
+        }
+        if (camE[1] > y1 && robRing(x, y1, z, r, n)) robPoly(canvas, color, alpha, robLight(0f, 1f, 0f), n)
+        if (camE[1] < y0 && robRing(x, y0, z, r, n)) robPoly(canvas, color, alpha, robLight(0f, -1f, 0f), n)
+    }
+
+    /** Esfera: um círculo com três tons (sombra, cor e brilho) para parecer redondo. */
+    private fun robSphere(canvas: Canvas, x: Float, y: Float, z: Float, r: Float, color: Int, alpha: Int) {
+        val zc = gameProject(x, y, z, sp)
+        if (zc <= 0f) return
+        val sx = sp[0]
+        val sy = sp[1]
+        val rr = vpF * r / zc
+        if (rr < 1f) return
+        fillPaint.color = robRgb(color, 0.72f, alpha)
+        canvas.drawCircle(sx, sy, rr, fillPaint)
+        fillPaint.color = robRgb(color, 1f, alpha)
+        canvas.drawCircle(sx + rr * 0.12f, sy - rr * 0.14f, rr * 0.82f, fillPaint)
+        fillPaint.color = robRgb(color, 1.18f, alpha)
+        canvas.drawCircle(sx + rr * 0.20f, sy - rr * 0.26f, rr * 0.52f, fillPaint)
+        fillPaint.color = Color.argb(alpha * 130 / 255, 255, 255, 255)
+        canvas.drawCircle(sx + rr * 0.30f, sy - rr * 0.38f, rr * 0.20f, fillPaint)
+        robLinePaint.color = Color.argb(alpha * 120 / 255, 8, 12, 28)
+        canvas.drawCircle(sx, sy, rr, robLinePaint)
+    }
+
+    /** Engrenagem: sempre de frente para você, girando devagar. */
+    private fun robGear(canvas: Canvas, x: Float, y: Float, z: Float, r: Float, color: Int, alpha: Int, spin: Float) {
+        val zc = gameProject(x, y, z, sp)
+        if (zc <= 0f) return
+        val sx = sp[0]
+        val sy = sp[1]
+        val rr = vpF * r / zc
+        if (rr < 1f) return
+        canvas.save()
+        canvas.translate(sx, sy)
+        canvas.rotate(spin)
+        canvas.scale(rr, rr)
+        fillPaint.color = robRgb(color, 0.85f, alpha)
+        canvas.drawPath(robGearPath, fillPaint)
+        canvas.restore()
+        fillPaint.color = robRgb(color, 1.15f, alpha)
+        canvas.drawCircle(sx, sy, rr * 0.62f, fillPaint)
+        fillPaint.color = Color.argb(alpha * 200 / 255, 30, 34, 46)
+        canvas.drawCircle(sx, sy, rr * 0.22f, fillPaint)
+    }
+
+    /** Círculo colado na face da frente (z = fz) de uma peça; só aparece se a câmera está na frente dela. */
+    private fun robFrontDot(canvas: Canvas, cx: Float, cy: Float, fz: Float, r: Float, color: Int, alpha: Int) {
+        if (camE[2] <= fz) return
+        val n = 16
+        for (k in 0 until n) {
+            val a = k * TWO_PI_F / n
+            if (gameProject(cx + r * cos(a), cy + r * sin(a), fz + 0.0015f, sp) <= 0f) return
+            robPX[k] = sp[0]
+            robPY[k] = sp[1]
+        }
+        facePath.reset()
+        facePath.moveTo(robPX[0], robPY[0])
+        for (k in 1 until n) facePath.lineTo(robPX[k], robPY[k])
+        facePath.close()
+        fillPaint.color = Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawPath(facePath, fillPaint)
+    }
+
+    /** Sombra suave no chão (uma elipse escura) embaixo de uma peça. */
+    private fun robShadow(canvas: Canvas, x: Float, y: Float, z: Float, r: Float, alpha: Int) {
+        if (alpha <= 0) return
+        if (!robRing(x, 0.0015f, z, r, 12)) return
+        facePath.reset()
+        facePath.moveTo(robPX[0], robPY[0])
+        for (k in 1 until 12) facePath.lineTo(robPX[k], robPY[k])
+        facePath.close()
+        fillPaint.color = Color.argb(alpha, 0, 0, 0)
+        canvas.drawPath(facePath, fillPaint)
+    }
+
+    /** Desenha a peça i (já com a sua transparência). */
+    private fun drawRobotPart(canvas: Canvas, i: Int, alpha: Int, tsec: Float) {
+        val x = robDX[i]
+        val y = robDY[i]
+        val z = robDZ[i]
+        val s = ROB_SCALE
+        val w = robW[i] * s
+        val h = robH[i] * s
+        val d = robD[i] * s
+        val color = robColor[i]
+        when (robShape[i]) {
+            0 -> {
+                robBox(canvas, x, y, z, w, h, d, color, alpha)
+                if (i == 6) {
+                    // Peito: um botão redondo azul-claro.
+                    robFrontDot(canvas, x, y + 0.012f * s, z + d / 2f, 0.062f * s, Color.rgb(20, 100, 190), alpha)
+                    robFrontDot(canvas, x, y + 0.012f * s, z + d / 2f, 0.046f * s, Color.rgb(64, 224, 240), alpha)
+                    robFrontDot(canvas, x - 0.014f * s, y + 0.026f * s, z + d / 2f, 0.014f * s, Color.WHITE, alpha * 150 / 255)
+                } else if (i == 12) {
+                    // Olhos.
+                    for (k in 0..1) {
+                        val ex = x + (if (k == 0) -0.042f else 0.042f) * s
+                        robFrontDot(canvas, ex, y + 0.006f * s, z + d / 2f, 0.026f * s, Color.rgb(64, 224, 240), alpha)
+                        robFrontDot(canvas, ex - 0.007f * s, y + 0.014f * s, z + d / 2f, 0.009f * s, Color.WHITE, alpha * 190 / 255)
+                    }
+                } else if (i == 8) {
+                    // Bateria: o pino de cima.
+                    robBox(canvas, x, y + h / 2f + 0.009f * s, z, 0.024f * s, 0.018f * s, 0.016f * s, Color.rgb(176, 182, 196), alpha)
+                } else if (i == 9) {
+                    // Placa: três chips em cima.
+                    val cz = z + d / 2f + 0.004f * s
+                    robBox(canvas, x - 0.020f * s, y + 0.016f * s, cz, 0.024f * s, 0.018f * s, 0.008f * s, Color.rgb(40, 44, 56), alpha)
+                    robBox(canvas, x + 0.016f * s, y + 0.010f * s, cz, 0.030f * s, 0.024f * s, 0.008f * s, Color.rgb(40, 44, 56), alpha)
+                    robBox(canvas, x - 0.010f * s, y - 0.020f * s, cz, 0.036f * s, 0.014f * s, 0.008f * s, Color.rgb(255, 202, 40), alpha)
+                }
+            }
+            1 -> robCyl(canvas, x, y, z, w / 2f, h, color, alpha)
+            2 -> {
+                if (i == 7) {
+                    // Núcleo: brilha, pulsando.
+                    val zc = gameProject(x, y, z, sp)
+                    if (zc > 0f) {
+                        val rr = vpF * (w / 2f) / zc
+                        val pulse = 0.65f + 0.35f * sin(tsec * 3f)
+                        fillPaint.color = Color.argb((alpha * 0.22f * pulse).toInt(), 64, 224, 240)
+                        canvas.drawCircle(sp[0], sp[1], rr * 2.2f, fillPaint)
+                        fillPaint.color = Color.argb((alpha * 0.32f * pulse).toInt(), 64, 224, 240)
+                        canvas.drawCircle(sp[0], sp[1], rr * 1.5f, fillPaint)
+                    }
+                }
+                robSphere(canvas, x, y, z, w / 2f, color, alpha)
+            }
+            else -> robGear(canvas, x, y, z, w / 2f, color, alpha, tsec * 45f)
+        }
+    }
+
+    /** O robô inteiro: sombras no chão, depois as peças da mais longe para a mais perto da câmera. */
+    private fun drawRobotScene(canvas: Canvas) {
+        val e = robExp
+        val tsec = SystemClock.uptimeMillis() / 1000f
+        // Sombras (as peças de dentro não fazem sombra).
+        for (i in 0 until ROB_PARTS) {
+            if (i in 7..10 || robSD[i] <= 0f) continue
+            val r = (if (robShape[i] == 0) max(robW[i], robD[i]) else robW[i]) * 0.5f * ROB_SCALE * 1.1f
+            val high = (1f - robDY[i] / 1.0f * 0.6f).coerceIn(0.3f, 1f)
+            robShadow(canvas, robDX[i], robDY[i], robDZ[i], r, ((9f + 12f * e) * high).toInt())
+        }
+        var n = 0
+        for (i in 0 until ROB_PARTS) {
+            if (robSD[i] <= 0f || robAlpha(i) < 6) continue
+            robOrder[n++] = i
+        }
+        for (a in 1 until n) {                           // do mais longe para o mais perto
+            val v = robOrder[a]
+            var b = a - 1
+            while (b >= 0 && robSD[robOrder[b]] < robSD[v]) {
+                robOrder[b + 1] = robOrder[b]
+                b--
+            }
+            robOrder[b + 1] = v
+        }
+        for (k in 0 until n) drawRobotPart(canvas, robOrder[k], robAlpha(robOrder[k]), tsec)
+        // Anel amarelo na peça que a pinça segura.
+        val hp = robHeld
+        if (hp >= 0 && robSD[hp] > 0f) {
+            val hitR = max(vpF * robPartRadius(hp) / robSD[hp] * 1.15f, max(panelW, panelH) * ROB_PICK_R)
+            canvas.drawCircle(robSX[hp], robSY[hp], hitR, gunRingPaint)
+        }
+    }
+
+    /** Legenda no pé da tela (como no vídeo), encolhendo o texto se não couber. */
+    private fun drawRobotCaption(canvas: Canvas, text: String) {
+        thinPaint.textAlign = Paint.Align.CENTER
+        var ts = panelH * 0.040f
+        thinPaint.textSize = ts
+        val maxW = panelW * 0.94f
+        val tw = thinPaint.measureText(text)
+        if (tw > maxW) {
+            ts *= maxW / tw
+            thinPaint.textSize = ts
+        }
+        val w = thinPaint.measureText(text) + ts * 1.4f
+        val h = ts * 1.9f
+        val cx = panelLeft + panelW / 2f
+        val cy = panelTop + panelH * 0.94f
+        rect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+        fillPaint.color = Color.argb(170, 20, 24, 34)
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, fillPaint)
+        thinPaint.color = Color.WHITE
+        canvas.drawText(text, cx, cy + ts * 0.34f, thinPaint)
+    }
+
+    /** O jogo do robô: o robô na sua frente, título e a legenda que diz o que fazer agora. */
+    private fun drawRobotPanel(canvas: Canvas) {
+        val bw = hudW()
+        rect.set(panelLeft, panelTop, panelLeft + panelW, panelTop + panelH)
+        canvas.save()
+        canvas.clipRect(rect)
+        drawRobotScene(canvas)
+        canvas.restore()
+        // Anel azul-claro nas mãos que fazem o sinal de paz (para ver que o app entendeu).
+        for (h in 0 until MAX_HANDS) {
+            if (robPeace[h]) canvas.drawCircle(robPalmX[h], robPalmY[h], max(robHandS[h] * 0.6f, 10f), robRingPaint)
+        }
+        thinPaint.textAlign = Paint.Align.LEFT
+        thinPaint.color = Color.WHITE
+        thinPaint.textSize = bw * 0.055f
+        canvas.drawText("Robô (teste)", hudX(), hudY1(), thinPaint)
+        val caption = when {
+            robHeld >= 0 -> "Segurando a peça. Abra a pinça para soltar."
+            robState == 0 && robActive -> "✌✌ Afaste: mão esquerda para a esquerda, direita para a direita."
+            robState == 0 -> "✌✌ Faça o sinal com as DUAS mãos (indicador + médio) e afaste."
+            robActive -> "✌✌ Volte as mãos para onde estavam para montar."
+            else -> "Desmontado! Pegue as peças com a pinça • para montar: ✌✌ e junte as mãos."
+        }
+        drawRobotCaption(canvas, caption)
+        thinPaint.color = Color.WHITE
+    }
+
+    /** Desenho do cartão "Robô": um robozinho azul (cabeça branca, olhos, antena). s = tamanho de referência. */
+    private fun drawRobotPreview(canvas: Canvas, cx: Float, cy: Float, s: Float) {
+        fillPaint.color = Color.rgb(150, 156, 170)
+        rect.set(cx - s * 0.05f, cy - s * 1.55f, cx + s * 0.05f, cy - s * 1.05f)
+        canvas.drawRect(rect, fillPaint)
+        fillPaint.color = Color.rgb(239, 68, 68)
+        canvas.drawCircle(cx, cy - s * 1.6f, s * 0.15f, fillPaint)
+        fillPaint.color = Color.rgb(176, 182, 196)
+        canvas.drawCircle(cx - s * 1.02f, cy - s * 0.02f, s * 0.25f, fillPaint)
+        canvas.drawCircle(cx + s * 1.02f, cy - s * 0.02f, s * 0.25f, fillPaint)
+        fillPaint.color = Color.rgb(82, 88, 100)
+        rect.set(cx - s * 0.52f, cy + s * 0.70f, cx - s * 0.12f, cy + s * 1.18f)
+        canvas.drawRoundRect(rect, s * 0.1f, s * 0.1f, fillPaint)
+        rect.set(cx + s * 0.12f, cy + s * 0.70f, cx + s * 0.52f, cy + s * 1.18f)
+        canvas.drawRoundRect(rect, s * 0.1f, s * 0.1f, fillPaint)
+        fillPaint.color = Color.rgb(30, 144, 240)
+        rect.set(cx - s * 0.80f, cy - s * 0.36f, cx + s * 0.80f, cy + s * 0.76f)
+        canvas.drawRoundRect(rect, s * 0.24f, s * 0.24f, fillPaint)
+        fillPaint.color = Color.rgb(64, 224, 240)
+        canvas.drawCircle(cx, cy + s * 0.2f, s * 0.21f, fillPaint)
+        fillPaint.color = Color.rgb(240, 244, 250)
+        rect.set(cx - s * 0.64f, cy - s * 1.12f, cx + s * 0.64f, cy - s * 0.46f)
+        canvas.drawRoundRect(rect, s * 0.2f, s * 0.2f, fillPaint)
+        fillPaint.color = Color.rgb(64, 224, 240)
+        canvas.drawCircle(cx - s * 0.26f, cy - s * 0.79f, s * 0.11f, fillPaint)
+        canvas.drawCircle(cx + s * 0.26f, cy - s * 0.79f, s * 0.11f, fillPaint)
+    }
+
     /** Menu de configurações: título, duas abas (Mão e Menu) e cartões para escolher. */
     private fun drawSettings(canvas: Canvas) {
         val bw = panelW
@@ -4166,6 +4896,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             if (m == GAME_ICON) drawGame(canvas)
             if (m == SHOOT_MENU) drawShootPanel(canvas)
             if (m == PHYS_MENU) drawPhysPanel(canvas)
+            if (m == ROBOT_MENU) drawRobotPanel(canvas)
             drawTableBack(canvas)
             return
         }
@@ -4184,7 +4915,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             canvas.translate(-cx, -cy)
         }
         // O jogo e o YouTube têm toques precisos: ficam retos.
-        val tilted = m != YOUTUBE_ICON && m != GAME_ICON && m != SHOOT_MENU && m != PHYS_MENU &&
+        val tilted = m != YOUTUBE_ICON && m != GAME_ICON && m != SHOOT_MENU && m != PHYS_MENU && m != ROBOT_MENU &&
             beginTilt(canvas, panelLeft, panelTop, panelLeft + panelW, panelTop + panelH)
 
         val rad = gap * 2f
@@ -4210,6 +4941,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         if (m == GAMES_ICON) drawGamesPanel(canvas)
         if (m == SHOOT_MENU) drawShootPanel(canvas)
         if (m == PHYS_MENU) drawPhysPanel(canvas)
+        if (m == ROBOT_MENU) drawRobotPanel(canvas)
 
         if (windowUi()) {
             drawPill(canvas, 1)
@@ -4507,13 +5239,14 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val WALK_EASE = 0.25f        // o menu acompanha suave o quanto você andou
         const val DEPTH_LABEL_MS = 900L    // quanto tempo o texto "Distância" fica na tela
 
-        const val ICON_COUNT = 6     // menus: 0 a 2 têm ícone; 3 (Blocos), 4 (Tiro) e 5 (Física) abrem pela lista de Jogos
+        const val ICON_COUNT = 7     // menus: 0 a 2 têm ícone; 3 (Blocos), 4 (Tiro), 5 (Física) e 6 (Robô) abrem pela lista de Jogos
         const val ICON_SHOWN = 3     // ícones que aparecem na janela (o jogo de blocos abre pela lista de Jogos)
         const val YOUTUBE_ICON = 1   // o ícone vermelho abre o YouTube
         const val SETTINGS_ICON = 0  // o ícone verde abre as configurações
         const val GAMES_ICON = 2     // o ícone azul abre a lista de jogos
         const val SHOOT_MENU = 4     // jogo de tiro (teste)
         const val PHYS_MENU = 5      // jogo de física (teste)
+        const val ROBOT_MENU = 6     // jogo do robô (teste)
         const val GUN_ON_FRAMES = 3  // quadros com a mão fechada para a pistola aparecer
         const val GUN_MAX_FACES = 400 // triângulos da pistola 3D
         // Pistola 9mm (PSX Firearms Free, heyheythere, CC BY 4.0): 244 triângulos. Formato: 2 bytes com a quantidade;
@@ -4549,6 +5282,17 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val PHYS_HS_MAX = 0.60f
         const val PHYS_CENTER_RATE = 3f     // objeto segurado vai se centralizando na palma (por segundo)
         const val PHYS_DISC_SEGS = 24       // fatias do disco no desenho
+        // Jogo do robô (teste): valores para mudar
+        const val ROB_PARTS = 21            // quantas peças tem o robô
+        const val ROB_SCALE = 0.85f         // tamanho do robô na cena (a mesa dos outros jogos tem 1,0 de lado)
+        const val ROB_Z = 0.45f             // onde o robô fica (z; maior = mais perto de você)
+        const val ROB_HOLD_MS = 180L        // tempo com o sinal de paz nas duas mãos antes de valer
+        const val ROB_LOST_MS = 260L        // o sinal pode sumir por esse tempo (detecção falhando) sem cancelar
+        const val ROB_SPREAD = 1.0f         // quanto afastar as mãos (em tamanhos de mão) para desmontar
+        const val ROB_NEAR = 0.8f           // para montar: juntar as mãos até estarem a isso (em tamanhos de mão) de onde estavam
+        const val ROB_EASE = 6f             // quão rápido as peças vão e voltam (maior = mais rápido)
+        const val ROB_PICK_R = 0.045f       // área mínima de pegar cada peça (fração da largura da tela)
+        const val ROB_BOB = 0.006f          // quanto as peças balançam no ar
 
         /** Um colizor: entre os pontos a e b da mão, na fração t do caminho; k = 0 dedo (fino), 1 palma (grosso). */
         private fun col(a: Int, b: Int, t: Float, k: Int): FloatArray = floatArrayOf(a.toFloat(), b.toFloat(), t, k.toFloat())
@@ -4622,6 +5366,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val TABLE_BACK = ICON_COUNT + 12   // pinça no botão de voltar (jogos de mesa)
         const val PANEL_CORNER = ICON_COUNT + 13 // pinça no cantinho do menu (aumentar/diminuir)
         const val MIC_BTN = ICON_COUNT + 14      // pinça no microfone do YouTube (pesquisa por voz)
+        const val ROBOT_PART = ICON_COUNT + 15   // pinça numa peça do robô (jogo do robô)
         const val PANEL_SCALE_MIN = 0.5f         // menor tamanho do menu (metade do padrão)
         const val PANEL_SCALE_MAX = 2.2f         // maior tamanho do menu
 
