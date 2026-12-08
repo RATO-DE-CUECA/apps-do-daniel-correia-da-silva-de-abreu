@@ -71,6 +71,9 @@ import kotlin.math.sqrt
  *    se desmonta e as peças (inclusive as de dentro: núcleo, bateria, placa e engrenagem) ficam flutuando. Pegue as
  *    peças com a pinça e leve de um lado para o outro (chegar a mão perto da câmera traz a peça para perto). Para montar
  *    de novo: ✌ nas duas mãos e junte-as de volta. Os números do jogo (ROB_*) ficam no começo do companion object.
+ *  - Menu "Chrome" (4º ícone da barra): um navegador no Google, na mesma janela do YouTube (modo normal e VR Box). O
+ *    microfone ao lado da barrinha branca faz a pesquisa por voz, igual ao do YouTube, mas busca no Google. Pinça rápida
+ *    = clique, pinça e arrastar = rolar. Cada site lembra a última página quando você troca de um para o outro.
  *  - Menu amarelo: mini jogo 3D de empilhar blocos numa mesa. Pinça num bloco: ele sobe e você leva
  *    até onde quer (a marca amarela na mesa mostra onde ele vai cair); solta para cair. Para ver a mesa
  *    de outros lados: vire a cabeça (a mesa "gira" junto) ou faça pinça na mesa e arraste. O botão
@@ -151,7 +154,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         Color.rgb(67, 160, 71),   // verde
         Color.rgb(229, 57, 53),   // vermelho
         Color.rgb(30, 136, 229),  // azul
-        Color.rgb(245, 166, 35)   // âmbar (mini jogo)
+        Color.rgb(84, 98, 128)    // cinza-azulado (Chrome)
     )
 
     // Posição do CENTRO da barra, de 0 a 1 (fração da imagem da câmera).
@@ -244,7 +247,11 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
     @Volatile private var webFrame: Bitmap? = null
     private val webSrc = Rect(0, 0, WebTexture.WIDTH, WebTexture.HEIGHT)
 
-    // ---- Pesquisa por voz no YouTube: botão de microfone ao lado da barrinha branca do menu ----
+    /** Avisa qual site a janela da web deve mostrar quando ela abre ou troca: 0 = YouTube, 1 = Chrome (Google). */
+    var onWebSite: ((Int) -> Unit)? = null
+    private var notifiedSite = -1
+
+    // ---- Pesquisa por voz (YouTube e Chrome): botão de microfone ao lado da barrinha branca do menu ----
     /** Pinça rápida no microfone: a tela começa a ouvir (ou cancela, se já estiver ouvindo). */
     var onVoiceSearch: (() -> Unit)? = null
     @Volatile private var voiceState = 0     // 0 parado, 1 ouvindo, 2 buscando, 3 aviso
@@ -957,8 +964,10 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
     private fun hudY1(): Float = backCY + hudW() * 0.02f
     private fun hudY2(): Float = hudY1() + hudW() * 0.058f
 
-    /** O menu vermelho mostra o YouTube (nos dois modos). */
-    private fun isWebOpen(): Boolean = openMenu == YOUTUBE_ICON
+    /** Os menus do YouTube (vermelho) e do Chrome mostram uma página da web (nos dois modos). */
+    private fun isWebMenu(m: Int): Boolean = m == YOUTUBE_ICON || m == CHROME_ICON
+
+    private fun isWebOpen(): Boolean = isWebMenu(openMenu)
 
     /** Modo normal: o YouTube é uma tela de verdade (WebView) por cima da imagem. */
     private fun isWebPanel(): Boolean = !vrMode && isWebOpen()
@@ -981,6 +990,14 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
 
     /** Diz para a tela onde colocar (ou esconder) o YouTube. */
     private fun notifyWebPanel(iw: Float, ih: Float) {
+        if (sceneReady && isWebOpen()) {
+            // Antes de mostrar a janela, diz qual site ela deve abrir (e de novo se você troca de um para o outro).
+            val site = if (openMenu == CHROME_ICON) SITE_CHROME else SITE_YOUTUBE
+            if (site != notifiedSite) {
+                notifiedSite = site
+                onWebSite?.invoke(site)
+            }
+        }
         onVrWebWanted?.invoke(sceneReady && isVrWeb())
         val cb = onWebPanel ?: return
         if (!sceneReady || !isWebPanel()) {
@@ -2221,7 +2238,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
 
         // Menu: abre e fecha suavemente. O YouTube (que é uma janela de verdade por cima) abre e fecha na hora.
         if (openMenu != NONE) {
-            if (openMenu == YOUTUBE_ICON || isTableOpen()) {
+            if (isWebOpen() || isTableOpen()) {
                 shownMenu = openMenu
                 panelAnim = 1f
             } else {
@@ -2233,7 +2250,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 if (panelAnim > 0.995f) panelAnim = 1f 
             }
         } else if (shownMenu != NONE) {
-            if (shownMenu == YOUTUBE_ICON || isTableMenu(shownMenu)) {
+            if (isWebMenu(shownMenu) || isTableMenu(shownMenu)) {
                 shownMenu = NONE
                 panelAnim = 0f
             } else {
@@ -2245,7 +2262,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             }
         }
         if (popFor == 1 && openMenu == NONE) popFor = -1
-        if (shownMenu != NONE && shownMenu != YOUTUBE_ICON && !isTableMenu(shownMenu) && panelAnim in 0.005f..0.995f) moving = true
+        if (shownMenu != NONE && !isWebMenu(shownMenu) && !isTableMenu(shownMenu) && panelAnim in 0.005f..0.995f) moving = true
         animating = moving
     }
 
@@ -4900,7 +4917,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             drawTableBack(canvas)
             return
         }
-        val animated = m != YOUTUBE_ICON && panelAnim < 0.999f
+        val animated = !isWebMenu(m) && panelAnim < 0.999f
         if (animated) {
             val pad = gap * 3f
             canvas.saveLayerAlpha(
@@ -4915,7 +4932,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             canvas.translate(-cx, -cy)
         }
         // O jogo e o YouTube têm toques precisos: ficam retos.
-        val tilted = m != YOUTUBE_ICON && m != GAME_ICON && m != SHOOT_MENU && m != PHYS_MENU && m != ROBOT_MENU &&
+        val tilted = !isWebMenu(m) && m != GAME_ICON && m != SHOOT_MENU && m != PHYS_MENU && m != ROBOT_MENU &&
             beginTilt(canvas, panelLeft, panelTop, panelLeft + panelW, panelTop + panelH)
 
         val rad = gap * 2f
@@ -5085,6 +5102,22 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         canvas.drawPath(glyphPath, fillPaint)
     }
 
+    /** Logo do Chrome: roda vermelha, verde e amarela com o miolo azul. */
+    private fun glyphChrome(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val rad = r * 0.62f
+        rect.set(cx - rad, cy - rad, cx + rad, cy + rad)
+        fillPaint.color = Color.rgb(234, 67, 53)      // vermelho (em cima)
+        canvas.drawArc(rect, 210f, 120f, true, fillPaint)
+        fillPaint.color = Color.rgb(52, 168, 83)      // verde (embaixo à esquerda)
+        canvas.drawArc(rect, 90f, 120f, true, fillPaint)
+        fillPaint.color = Color.rgb(251, 188, 5)      // amarelo (embaixo à direita)
+        canvas.drawArc(rect, 330f, 120f, true, fillPaint)
+        fillPaint.color = Color.WHITE
+        canvas.drawCircle(cx, cy, rad * 0.52f, fillPaint)
+        fillPaint.color = Color.rgb(66, 133, 244)
+        canvas.drawCircle(cx, cy, rad * 0.40f, fillPaint)
+    }
+
     private fun glyphGrid(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         val sq = r * 0.30f
         val g = r * 0.07f
@@ -5131,7 +5164,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         canvas.drawPath(glyphPath, fillPaint)
     }
 
-    private val appNames = arrayOf("Ajustes", "YouTube", "Jogos", "Blocos")
+    private val appNames = arrayOf("Ajustes", "YouTube", "Jogos", "Chrome")
 
     /** Ícone de vidro: botão colorido com brilho, anel claro e um desenho branco (e o nome, na janela). */
     private fun drawIcon(canvas: Canvas, i: Int) {
@@ -5178,6 +5211,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             YOUTUBE_ICON -> glyphPlay(canvas, cx, cy, half, hole)
             GAME_ICON -> glyphCube(canvas, cx, cy, half)
             GAMES_ICON -> glyphPad(canvas, cx, cy, half, hole)
+            CHROME_ICON -> glyphChrome(canvas, cx, cy, half)
             else -> glyphGrid(canvas, cx, cy, half)
         }
 
@@ -5239,8 +5273,11 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val WALK_EASE = 0.25f        // o menu acompanha suave o quanto você andou
         const val DEPTH_LABEL_MS = 900L    // quanto tempo o texto "Distância" fica na tela
 
-        const val ICON_COUNT = 7     // menus: 0 a 2 têm ícone; 3 (Blocos), 4 (Tiro), 5 (Física) e 6 (Robô) abrem pela lista de Jogos
-        const val ICON_SHOWN = 3     // ícones que aparecem na janela (o jogo de blocos abre pela lista de Jogos)
+        const val ICON_COUNT = 8     // menus: 0 a 3 têm ícone; 4 (Tiro), 5 (Física), 6 (Robô) e 7 (Blocos) abrem pela lista de Jogos
+        const val ICON_SHOWN = 4     // ícones que aparecem na barra (Ajustes, YouTube, Jogos e Chrome)
+        const val CHROME_ICON = 3    // o 4º ícone abre o Chrome (navegador no Google)
+        const val SITE_YOUTUBE = 0   // site que a janela da web mostra (para onWebSite)
+        const val SITE_CHROME = 1
         const val YOUTUBE_ICON = 1   // o ícone vermelho abre o YouTube
         const val SETTINGS_ICON = 0  // o ícone verde abre as configurações
         const val GAMES_ICON = 2     // o ícone azul abre a lista de jogos
@@ -5261,7 +5298,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val GUN_DROP_Y = 0.22f      // altura de onde a pistola cai ao ser largada
         const val GUN_GRAB_MS = 600L      // a mão que fechou há menos que isso, em cima da pistola, pega ela
         const val GUN_PALM_REACH = 0.35f  // quanto da palma (fração) conta além do tamanho da pistola, no "pegar"
-        const val GAME_ICON = 3      // o ícone amarelo abre o jogo de empilhar blocos
+        const val GAME_ICON = 7      // o jogo de empilhar blocos (abre pela lista de Jogos)
 
         // Câmera em primeira pessoa dos jogos de mesa: você olha para a mesa à sua frente, de cima para baixo.
         const val FP_EYE_Y = 0.90f        // altura dos seus olhos acima do tampo (mesa de lado 1,0)
