@@ -21,16 +21,17 @@ import android.webkit.WebViewClient
 import java.nio.ByteBuffer
 
 /**
- * YouTube para o modo VR Box.
+ * YouTube e Chrome (navegador) para o modo VR Box.
  *
  * No VR Box a tela mostra duas imagens (uma para cada olho), então um WebView normal não serve:
  * ele só pode aparecer UMA vez na tela. A solução é rodar o WebView em uma "tela virtual" escondida
  * (VirtualDisplay) e ir copiando os quadros dela para um Bitmap. O HandOverlayView desenha esse
  * Bitmap duas vezes, uma para cada olho. A pinça vira toque (touch) nessa tela virtual.
+ * O mesmo WebView serve para o YouTube e para o Chrome: quem troca de site é a MainActivity (loadUrl).
  */
 class WebTexture(private val activity: Activity) {
 
-    /** Último quadro do YouTube (o Bitmap pode ser mais largo que WIDTH; use só a parte 0..WIDTH). */
+    /** Último quadro da página (o Bitmap pode ser mais largo que WIDTH; use só a parte 0..WIDTH). */
     @Volatile var latest: Bitmap? = null
         private set
 
@@ -48,8 +49,8 @@ class WebTexture(private val activity: Activity) {
     private var loaded = false
     @Volatile private var active = false
 
-    /** Liga a tela virtual (use na thread principal). Devolve false se o celular não deixou. */
-    fun start(): Boolean {
+    /** Liga a tela virtual (use na thread principal) e abre `url`. Devolve false se o celular não deixou. */
+    fun start(url: String = HOME_URL): Boolean {
         if (started) return true
         try {
             val t = HandlerThread("aether-web")
@@ -74,7 +75,7 @@ class WebTexture(private val activity: Activity) {
             started = true
             if (!loaded) {
                 loaded = true
-                p.web?.loadUrl("https://m.youtube.com")
+                p.web?.loadUrl(url)
             }
             return true
         } catch (e: Exception) {
@@ -96,7 +97,7 @@ class WebTexture(private val activity: Activity) {
         }
     }
 
-    /** Abre um endereço no YouTube virtual (use na thread principal). Devolve false se ele ainda não está ligado. */
+    /** Abre um endereço na página virtual (use na thread principal). Devolve false se ela ainda não está ligada. */
     fun loadUrl(url: String): Boolean {
         val w = presentation?.web ?: return false
         loaded = true
@@ -104,12 +105,15 @@ class WebTexture(private val activity: Activity) {
         return true
     }
 
+    /** Endereço da página que está aberta agora (use na thread principal); null se ainda não está ligada. */
+    fun currentUrl(): String? = presentation?.web?.url
+
     /** Pausa o vídeo que estiver tocando (use na thread principal). */
     fun pauseVideo() {
         presentation?.web?.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){v.pause();})", null)
     }
 
-    /** Toque no YouTube virtual. x e y em pixels da tela virtual (0..WIDTH, 0..HEIGHT). Use na thread principal. */
+    /** Toque na página virtual. x e y em pixels da tela virtual (0..WIDTH, 0..HEIGHT). Use na thread principal. */
     fun touch(action: Int, x: Float, y: Float) {
         val decor = presentation?.window?.decorView ?: return
         val now = SystemClock.uptimeMillis()
@@ -176,7 +180,7 @@ class WebTexture(private val activity: Activity) {
         onFrame?.invoke()
     }
 
-    /** Janela que mostra o YouTube dentro da tela virtual. */
+    /** Janela que mostra a página dentro da tela virtual. */
     private class WebPresentation(context: Context, display: Display) : Presentation(context, display) {
         var web: WebView? = null
 
@@ -195,8 +199,9 @@ class WebTexture(private val activity: Activity) {
     }
 
     companion object {
-        const val WIDTH = 1024    // tamanho da tela virtual do YouTube
+        const val WIDTH = 1024    // tamanho da tela virtual
         const val HEIGHT = 576    // 16:9
         const val DPI = 240
+        const val HOME_URL = "https://m.youtube.com"   // página inicial se ninguém disser outra (a MainActivity sempre diz)
     }
 }
