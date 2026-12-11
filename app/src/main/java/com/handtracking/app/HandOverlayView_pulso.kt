@@ -5,13 +5,17 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Region
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.Base64
+import android.os.Build
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -82,6 +86,10 @@ import kotlin.math.sqrt
  *    afasta o menu (ele fica menor); PUXAR a mão para perto aproxima (ele fica maior). Tudo cresce ou encolhe
  *    em volta da barra. No VR Box cada olho vê o menu um pouco deslocado, o que dá a sensação 3D.
  *    O botão "Centralizar" também volta a distância ao normal.
+ *  - Mundo virtual (experimental), na aba "Mundo" das configurações: a imagem da câmera some e você fica num lugar
+ *    escuro, com um chão quadriculado que some ao longe, e as mãos viram uma mão 3D translúcida com contorno claro
+ *    (modelo "Hand (low poly)" de scribbletoad, CC BY 4.0, guardado em HAND_MODEL). A câmera continua ligada por
+ *    baixo: é ela que vê as suas mãos (e, sem giroscópio, para onde você vira a cabeça). Os menus funcionam igual.
  * No modo VR Box também desenha a imagem da câmera e repete tudo para os dois olhos.
  *
  * Modo 3D ("mundo"): com a câmera traseira e o giroscópio, a barra e os menus ficam parados
@@ -293,6 +301,18 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             postInvalidate()
         }
 
+    /** Mundo virtual (experimental): true = troca a imagem da câmera por um lugar escuro com chão quadriculado. Fica salvo. */
+    var virtualWorld: Boolean = prefs.getBoolean("virtual_world", false)
+        set(value) {
+            field = value
+            prefs.edit().putBoolean("virtual_world", value).apply()
+            onVirtualWorld?.invoke(value)
+            postInvalidate()
+        }
+
+    /** Avisa a tela (MainActivity) quando o mundo virtual liga ou desliga: no modo normal ela esconde a câmera. */
+    var onVirtualWorld: ((Boolean) -> Unit)? = null
+
     // ---- Tamanho dos menus: pinça no cantinho de baixo à direita e arrastar aumenta ou diminui ----
     // 1 = tamanho padrão. Cada menu lembra o próprio tamanho (fica salvo no aparelho).
     private val panelScale = FloatArray(ICON_COUNT) { prefs.getFloat("panel_scale_$it", 1f).coerceIn(PANEL_SCALE_MIN, PANEL_SCALE_MAX) }
@@ -313,12 +333,12 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         strokeCap = Paint.Cap.ROUND
     }
 
-    private var settingsTab = 0                     // aba aberta nas configurações: 0 = Mão, 1 = Menu
-    private val tabL = FloatArray(2)                // abas (esquerda de cada uma)
+    private var settingsTab = 0                     // aba aberta nas configurações: 0 = Mão, 1 = Menu, 2 = Mundo
+    private val tabL = FloatArray(TAB_COUNT)        // abas (esquerda de cada uma)
     private var tabT = 0f
     private var tabW = 0f
     private var tabH = 0f
-    private val tabTouch = BooleanArray(2)
+    private val tabTouch = BooleanArray(TAB_COUNT)
     private var tabHeld = -1
     private val optL = FloatArray(OPT_MAX)          // cartões de escolha: lado esquerdo de cada um
     private var optT = 0f                           // topo (igual para todos)
@@ -921,13 +941,20 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         touchScale = min(width / iw, height / ih)
         imgW = iw
         imgH = ih
-        blurBmp = if (bmp != null) makeBlur(bmp) else null
+        blurBmp = if (bmp != null && !virtualWorld) makeBlur(bmp) else null
         // No VR Box usa o giroscópio da hora do frame (a imagem e o menu ficam combinados).
         rot = if (vrMode) (frameRot ?: liveRot) else liveRot
         // Com o jogo aberto, a barra e o menu ficam presos à tela (a mesa gira com a cabeça, eles não).
         worldActive = worldMode && rot != null && !isTableOpen()
         updateScene(iw, ih)
         updateDepthPivot(iw, ih)
+        if (virtualWorld && sceneReady) {
+            // Mundo virtual: câmera do chão e mãos 3D, calculadas uma vez para os dois olhos.
+            prepareVirtualWorld(iw, ih)
+            prepareVirtualHands(iw, ih)
+        } else {
+            vhCount = 0
+        }
 
         if (vrMode) {
             val half = width / 2f
@@ -1286,11 +1313,11 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
             optH = panelH * 0.60f
             optT = panelTop + panelH * 0.32f
             for (o in 0 until cnt) optL[o] = panelLeft + pad + o * (optW + pad)
-            tabW = panelW * 0.20f
+            tabW = panelW * 0.16f
             tabH = panelH * 0.17f
             tabT = panelTop + panelH * 0.07f
-            tabL[1] = panelLeft + panelW - pad - tabW
-            tabL[0] = tabL[1] - tabW - pad * 0.5f
+            tabL[TAB_COUNT - 1] = panelLeft + panelW - pad - tabW
+            for (t in TAB_COUNT - 2 downTo 0) tabL[t] = tabL[t + 1] - tabW - pad * 0.5f
         }
         if (openMenu == GAMES_ICON) {
             val tpad = panelW * 0.05f
@@ -1492,7 +1519,11 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
     }
 
     /** Quantos cartões a aba aberta das configurações tem. */
-    private fun optCount(): Int = if (settingsTab == 0) STYLE_COUNT else LAYOUT_COUNT
+    private fun optCount(): Int = when (settingsTab) {
+        0 -> STYLE_COUNT
+        1 -> LAYOUT_COUNT
+        else -> WORLD_COUNT
+    }
 
     /** Limita a altura (0 a 1) do centro da barra para ela e a barrinha dela caberem na tela. */
     private fun clampBarNY(v: Float, ih: Float): Float {
@@ -1585,8 +1616,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         for (i in 0 until ICON_SHOWN) iconTouch[i] = false
         for (b in 0 until GAME_BLOCKS) gTouch[b] = false
         for (o in 0 until OPT_MAX) optTouch[o] = false
-        tabTouch[0] = false
-        tabTouch[1] = false
+        tabTouch.fill(false)
         for (g in appGameNames.indices) tileTouch[g] = false
         pillTouch[0] = false
         pillTouch[1] = false
@@ -1676,7 +1706,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                     for (o in 0 until optCount()) {
                         if (fx >= optL[o] && fx <= optL[o] + optW && fy >= optT && fy <= optT + optH) optTouch[o] = true
                     }
-                    for (t in 0 until 2) {
+                    for (t in 0 until TAB_COUNT) {
                         if (fx >= tabL[t] && fx <= tabL[t] + tabW && fy >= tabT && fy <= tabT + tabH) tabTouch[t] = true
                     }
                 }
@@ -1823,7 +1853,7 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 // Pinça numa aba ou num cartão de escolha.
                 val tol = iconS * 0.1f
                 for (p in 0 until pinchCount) {
-                    for (t in 0 until 2) {
+                    for (t in 0 until TAB_COUNT) {
                         if (pinchX[p] >= tabL[t] - tol && pinchX[p] <= tabL[t] + tabW + tol &&
                             pinchY[p] >= tabT - tol && pinchY[p] <= tabT + tabH + tol
                         ) {
@@ -2021,6 +2051,8 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                         // Pinça rápida no cartão: escolhe essa opção.
                         if (settingsTab == 0) {
                             handStyle = optHeld
+                        } else if (settingsTab == 2) {
+                            virtualWorld = optHeld == 1          // 0 = câmera (mundo real), 1 = mundo virtual
                         } else if (LAYOUT_ORDER[optHeld] != menuLayout) {
                             menuLayout = LAYOUT_ORDER[optHeld]
                             relocateBarForLayout(iw, ih)
@@ -4461,17 +4493,17 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         canvas.drawCircle(cx + s * 0.26f, cy - s * 0.79f, s * 0.11f, fillPaint)
     }
 
-    /** Menu de configurações: título, duas abas (Mão e Menu) e cartões para escolher. */
+    /** Menu de configurações: título, três abas (Mão, Menu e Mundo) e cartões para escolher. */
     private fun drawSettings(canvas: Canvas) {
         val bw = panelW
         thinPaint.textAlign = Paint.Align.LEFT
-        thinPaint.textSize = bw * 0.062f
+        thinPaint.textSize = bw * 0.055f
         canvas.drawText("Configurações", panelLeft + bw * 0.05f, panelTop + panelH * 0.20f, thinPaint)
 
         // Abas.
-        val tabNames = arrayOf("Mão", "Menu")
+        val tabNames = arrayOf("Mão", "Menu", "Mundo")
         val tr = tabH / 2f
-        for (t in 0 until 2) {
+        for (t in 0 until TAB_COUNT) {
             rect.set(tabL[t], tabT, tabL[t] + tabW, tabT + tabH)
             val on = settingsTab == t
             fillPaint.color = if (on) Color.argb(150, 67, 160, 71) else Color.argb(80, 120, 126, 140)
@@ -4492,10 +4524,18 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
 
         // Cartões.
         val radius = gap * 1.2f
-        val names = if (settingsTab == 0) arrayOf("Normal", "Meta Quest", "", "", "") else arrayOf("Janela", "Barra", "Arco", "Coluna", "Pulso")
+        val names = when (settingsTab) {
+            0 -> arrayOf("Normal", "Meta Quest", "", "", "")
+            1 -> arrayOf("Janela", "Barra", "Arco", "Coluna", "Pulso")
+            else -> arrayOf("Câmera", "Mundo virtual", "", "", "")
+        }
         for (o in 0 until optCount()) {
             rect.set(optL[o], optT, optL[o] + optW, optT + optH)
-            val selected = if (settingsTab == 0) handStyle == o else menuLayout == LAYOUT_ORDER[o]
+            val selected = when (settingsTab) {
+                0 -> handStyle == o
+                1 -> menuLayout == LAYOUT_ORDER[o]
+                else -> virtualWorld == (o == 1)
+            }
             fillPaint.color = if (selected) Color.argb(120, 67, 160, 71) else Color.argb(90, 110, 116, 130)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
             if (optTouch[o]) {
@@ -4538,6 +4578,8 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                     canvas.drawCircle(x1, y1, sz * 0.16f, pointPaint)
                     canvas.drawCircle(x2, y2, sz * 0.16f, pointPaint)
                 }
+            } else if (settingsTab == 2) {
+                drawWorldCard(canvas, o, cx, cy, sz)
             } else {
                 // Mini desenho do menu: janela com 4 apps, ou bolinhas em fileira, em arco ou em coluna.
                 val lay = LAYOUT_ORDER[o]
@@ -4593,8 +4635,25 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
 
             // Nome.
             thinPaint.textAlign = Paint.Align.CENTER
-            thinPaint.textSize = bw * (if (optCount() >= 5) 0.036f else 0.043f)
-            canvas.drawText(names[o], cx, optT + optH * 0.90f, thinPaint)
+            if (settingsTab == 2 && o == 1) {
+                thinPaint.textSize = bw * 0.043f
+                canvas.drawText(names[o], cx, optT + optH * 0.80f, thinPaint)
+                thinPaint.textSize = bw * 0.031f
+                thinPaint.color = Color.rgb(255, 214, 120)
+                canvas.drawText("(experimental)", cx, optT + optH * 0.94f, thinPaint)
+                thinPaint.color = Color.WHITE
+            } else {
+                thinPaint.textSize = bw * (if (optCount() >= 5) 0.036f else 0.043f)
+                canvas.drawText(names[o], cx, optT + optH * 0.90f, thinPaint)
+            }
+        }
+        if (settingsTab == 2) {
+            // Crédito do modelo da mão 3D (licença CC BY 4.0).
+            thinPaint.textAlign = Paint.Align.LEFT
+            thinPaint.textSize = bw * 0.026f
+            thinPaint.color = Color.argb(170, 255, 255, 255)
+            canvas.drawText("Mão 3D: Hand (low poly), scribbletoad (CC BY 4.0)", panelLeft + bw * 0.05f, optT - panelH * 0.035f, thinPaint)
+            thinPaint.color = Color.WHITE
         }
     }
 
@@ -4614,7 +4673,17 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         val offsetX = left + (regionWidth - iw * scale) / 2f
         val offsetY = (regionHeight - ih * scale) / 2f
 
-        if (bmp != null) {
+        if (virtualWorld) {
+            // Mundo virtual: no lugar da imagem da câmera, o chão quadriculado no escuro.
+            if (sceneReady) {
+                canvas.save()
+                canvas.translate(offsetX, offsetY)
+                canvas.scale(scale, scale)
+                canvas.clipRect(0f, 0f, iw, ih)
+                drawVirtualFloor(canvas)
+                canvas.restore()
+            }
+        } else if (bmp != null) {
             frameRect.set(offsetX, offsetY, offsetX + iw * scale, offsetY + ih * scale)
             canvas.drawBitmap(bmp, null, frameRect, framePaint)
         }
@@ -4656,6 +4725,16 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 val label = "Distância: " + String.format("%.1f", effZ).replace('.', ',') + " m"
                 canvas.drawText(label, offsetX + iw * scale / 2f, offsetY + ih * scale * 0.1f, depthPaint)
             }
+        }
+
+        if (virtualWorld && vhNT > 0) {
+            // Mundo virtual: a mão 3D no lugar do esqueleto.
+            for (h in 0 until vhCount) {
+                val idx = vhHandIdx[h]
+                if (openMenu == SHOOT_MENU && idx < MAX_HANDS && gunHeld == idx && gunOn[idx]) drawPistol(canvas, idx, scale, offsetX, offsetY)
+                drawVirtualHand(canvas, h, scale, offsetX, offsetY)
+            }
+            return
         }
 
         val res = result ?: return
@@ -5063,6 +5142,739 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         }
     }
 
+    // ---------- mundo virtual (experimental): fundo escuro, chão quadriculado e a mão 3D ----------
+    // Eixos do mundo (os mesmos do giroscópio do Android): x = leste, y = norte, z = cima. Você fica no ponto (0, 0, 0)
+    // e o chão fica VW_EYE_H metros abaixo dos seus olhos. Só o giro da cabeça mexe a câmera (o chão "gira" em volta).
+    private val vwFwd = FloatArray(3)          // para onde a câmera olha, nos eixos do mundo
+    private val vwRight = FloatArray(3)        // direita da tela, nos eixos do mundo
+    private val vwUp = FloatArray(3)           // cima da tela, nos eixos do mundo
+    private var vwFocal = 1f
+    private var vwCX = 0f
+    private var vwCY = 0f
+    private val vwLines = Array(VW_BANDS) { FloatArray(VW_MAX_SEGS * 4) }   // linhas do chão, separadas pela distância
+    private val vwLineN = IntArray(VW_BANDS)
+    private val vwFloorPath = Path()
+    private var vwFloorOk = false
+    private var vwShader: LinearGradient? = null
+    private val vwCam = FloatArray(6)          // dois pontos na câmera (direita, cima, frente)
+    private val vwPolyIn = FloatArray(24)      // polígono do chão (câmera), antes e depois de cortar no plano da frente
+    private val vwPolyOut = FloatArray(24)
+    private val vwFloorPaint = Paint().apply {
+        isAntiAlias = true
+        style = Paint.Style.FILL
+    }
+    private val vwLinePaint = Paint().apply {
+        isAntiAlias = true
+        style = Paint.Style.STROKE
+    }
+
+    // Mão 3D (modelo "Hand (low poly)" de scribbletoad, CC BY 4.0). Os ossos acompanham os 21 pontos do MediaPipe.
+    private var vhLoaded = false
+    private var vhNV = 0                       // vértices do modelo (0 = não carregou)
+    private var vhNT = 0                       // triângulos
+    private val vhRest = FloatArray(63)        // os 21 pontos da mão no modelo (pose de descanso)
+    private var vhPos = FloatArray(0)          // vértices na pose de descanso
+    private var vhB1 = IntArray(0)             // osso principal de cada vértice
+    private var vhB2 = IntArray(0)             // segundo osso (para dobrar macio nas juntas)
+    private var vhW = FloatArray(0)            // peso do osso principal
+    private var vhTri = IntArray(0)
+    private var vhEdgeV = IntArray(0)          // arestas: 2 vértices e os 2 triângulos de cada lado (-1 = borda)
+    private var vhEdgeT = IntArray(0)
+    private var vhEdgeN = 0
+    private val vhErInv = FloatArray(9)        // palma no descanso (invertida), para levar a palma até a sua
+    private val vhBoneM = FloatArray(VH_BONES * 9)
+    private val vhBoneO = FloatArray(VH_BONES * 3)   // começo de cada osso no descanso
+    private val vhBoneC = FloatArray(VH_BONES * 3)   // começo de cada osso agora (na imagem)
+    private val vhJ = FloatArray(63)           // os 21 pontos da mão agora (pixels da imagem; z na mesma escala do x)
+    private val vhT9 = FloatArray(9)
+    private var vhCount = 0                    // mãos prontas para desenhar neste quadro
+    private val vhHandIdx = IntArray(VH_HANDS) // qual mão do MediaPipe cada uma é
+    private var vhOut: Array<FloatArray> = emptyArray()
+    private var vhVis: Array<BooleanArray> = emptyArray()
+    private var vhCol: Array<IntArray> = emptyArray()
+    private var vhOrd: Array<IntArray> = emptyArray()
+    private var vhDepth = FloatArray(0)
+    private var vhPaths: Array<Array<Path>> = emptyArray()
+    private var vhRim: Array<FloatArray> = emptyArray()
+    private val vhOrdN = IntArray(VH_HANDS)
+    private val vhRimN = IntArray(VH_HANDS)
+    private val vhBox = Array(VH_HANDS) { FloatArray(4) }
+    private val vhTipX = FloatArray(VH_HANDS)
+    private val vhTipY = FloatArray(VH_HANDS)
+    private val vhTipR = FloatArray(VH_HANDS)
+    private val vhFillPaint = Paint().apply {
+        isAntiAlias = false                    // sem suavizar: os triângulos vizinhos se encaixam sem frestas
+        style = Paint.Style.FILL
+    }
+    private val vhRimPaint = Paint().apply {
+        isAntiAlias = true
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.rgb(236, 241, 252)
+    }
+
+    /**
+     * Prepara a câmera e o chão do mundo virtual para este quadro (uma vez só; os dois olhos usam o mesmo).
+     * Com o 3D ligado (giroscópio, ou câmera + acelerômetro) a câmera segue a cabeça; sem ele, olha para a frente.
+     */
+    private fun prepareVirtualWorld(iw: Float, ih: Float) {
+        val r = rot
+        if (worldMode && r != null) {
+            vwFwd[0] = -r[2]
+            vwFwd[1] = -r[5]
+            vwFwd[2] = -r[8]
+            for (k in 0..2) {
+                vwRight[k] = r[k * 3] * eRight[0] + r[k * 3 + 1] * eRight[1] + r[k * 3 + 2] * eRight[2]
+                vwUp[k] = r[k * 3] * eUp[0] + r[k * 3 + 1] * eUp[1] + r[k * 3 + 2] * eUp[2]
+            }
+        } else {
+            val p = VW_PITCH0
+            vwFwd[0] = 0f
+            vwFwd[1] = cos(p)
+            vwFwd[2] = -sin(p)
+            vwRight[0] = 1f
+            vwRight[1] = 0f
+            vwRight[2] = 0f
+            vwUp[0] = 0f
+            vwUp[1] = sin(p)
+            vwUp[2] = cos(p)
+        }
+        vwFocal = focal(iw, ih)
+        vwCX = iw / 2f
+        vwCY = ih / 2f
+        val fz = -VW_EYE_H
+
+        // Linhas do chão: em pedaços, e cada pedaço vai para uma "faixa" de distância (mais longe = mais apagado).
+        for (b in 0 until VW_BANDS) vwLineN[b] = 0
+        val n = (VW_RADIUS / VW_CELL).toInt()
+        val ext = n * VW_CELL
+        val segs = n
+        val segLen = 2f * ext / segs
+        for (dir in 0..1) {
+            for (k in -n..n) {
+                val c = k * VW_CELL
+                for (j in 0 until segs) {
+                    val a = -ext + j * segLen
+                    val b = a + segLen
+                    val ax = if (dir == 0) c else a
+                    val ay = if (dir == 0) a else c
+                    val bx = if (dir == 0) c else b
+                    val by = if (dir == 0) b else c
+                    val d = hypot((ax + bx) / 2f, (ay + by) / 2f)
+                    if (d >= VW_RADIUS) continue
+                    val band = ((d / VW_RADIUS) * VW_BANDS).toInt().coerceIn(0, VW_BANDS - 1)
+                    addFloorSegment(ax, ay, bx, by, fz, band)
+                }
+            }
+        }
+
+        // Chão: um quadrado grande cortado no plano da frente da câmera e preenchido com um degradê
+        // (cinza escuro perto de você, preto lá longe).
+        val corners = floatArrayOf(-VW_RADIUS, -VW_RADIUS, VW_RADIUS, -VW_RADIUS, VW_RADIUS, VW_RADIUS, -VW_RADIUS, VW_RADIUS)
+        for (k in 0 until 4) {
+            vwToCam(corners[k * 2], corners[k * 2 + 1], fz, vwCam, 0)
+            vwPolyIn[k * 3] = vwCam[0]
+            vwPolyIn[k * 3 + 1] = vwCam[1]
+            vwPolyIn[k * 3 + 2] = vwCam[2]
+        }
+        var cnt = 0
+        for (k in 0 until 4) {
+            val k2 = (k + 1) % 4
+            val pf = vwPolyIn[k * 3 + 2]
+            val qf = vwPolyIn[k2 * 3 + 2]
+            val pin = pf >= VW_NEAR
+            val qin = qf >= VW_NEAR
+            if (pin) {
+                vwPolyOut[cnt * 3] = vwPolyIn[k * 3]
+                vwPolyOut[cnt * 3 + 1] = vwPolyIn[k * 3 + 1]
+                vwPolyOut[cnt * 3 + 2] = pf
+                cnt++
+            }
+            if (pin != qin) {
+                val t = (VW_NEAR - pf) / (qf - pf)
+                vwPolyOut[cnt * 3] = vwPolyIn[k * 3] + (vwPolyIn[k2 * 3] - vwPolyIn[k * 3]) * t
+                vwPolyOut[cnt * 3 + 1] = vwPolyIn[k * 3 + 1] + (vwPolyIn[k2 * 3 + 1] - vwPolyIn[k * 3 + 1]) * t
+                vwPolyOut[cnt * 3 + 2] = VW_NEAR
+                cnt++
+            }
+        }
+        vwFloorPath.reset()
+        vwFloorOk = cnt >= 3
+        if (vwFloorOk) {
+            for (k in 0 until cnt) {
+                val f = vwPolyOut[k * 3 + 2]
+                val sx = (vwCX + vwFocal * vwPolyOut[k * 3] / f).coerceIn(-OFFSCREEN, OFFSCREEN)
+                val sy = (vwCY - vwFocal * vwPolyOut[k * 3 + 1] / f).coerceIn(-OFFSCREEN, OFFSCREEN)
+                if (k == 0) vwFloorPath.moveTo(sx, sy) else vwFloorPath.lineTo(sx, sy)
+            }
+            vwFloorPath.close()
+        }
+        // Degradê: do chão perto de você (na direção em que você olha) até o chão lá longe.
+        var hx = vwFwd[0]
+        var hy = vwFwd[1]
+        var hl = hypot(hx, hy)
+        if (hl < 0.15f) {
+            hx = vwUp[0]
+            hy = vwUp[1]
+            hl = hypot(hx, hy)
+        }
+        vwShader = null
+        if (hl > 1e-4f) {
+            hx /= hl
+            hy /= hl
+            vwToCam(hx * VW_FADE_NEAR, hy * VW_FADE_NEAR, fz, vwCam, 0)
+            vwToCam(hx * VW_FADE_FAR, hy * VW_FADE_FAR, fz, vwCam, 3)
+            if (vwCam[2] > VW_NEAR && vwCam[5] > VW_NEAR) {
+                val x1 = vwCX + vwFocal * vwCam[0] / vwCam[2]
+                val y1 = vwCY - vwFocal * vwCam[1] / vwCam[2]
+                val x2 = vwCX + vwFocal * vwCam[3] / vwCam[5]
+                val y2 = vwCY - vwFocal * vwCam[4] / vwCam[5]
+                if (hypot(x2 - x1, y2 - y1) > 1f) {
+                    vwShader = LinearGradient(x1, y1, x2, y2, VW_FLOOR_COLOR, Color.BLACK, Shader.TileMode.CLAMP)
+                }
+            }
+        }
+    }
+
+    /** Ponto do mundo (em relação aos seus olhos) -> câmera: direita, cima e frente, em out[o..o+2]. */
+    private fun vwToCam(x: Float, y: Float, z: Float, out: FloatArray, o: Int) {
+        out[o] = x * vwRight[0] + y * vwRight[1] + z * vwRight[2]
+        out[o + 1] = x * vwUp[0] + y * vwUp[1] + z * vwUp[2]
+        out[o + 2] = x * vwFwd[0] + y * vwFwd[1] + z * vwFwd[2]
+    }
+
+    /** Um pedaço de linha do chão: corta o que fica atrás da câmera e guarda na faixa de distância `band`. */
+    private fun addFloorSegment(ax: Float, ay: Float, bx: Float, by: Float, fz: Float, band: Int) {
+        vwToCam(ax, ay, fz, vwCam, 0)
+        vwToCam(bx, by, fz, vwCam, 3)
+        var af = vwCam[2]
+        var bf = vwCam[5]
+        if (af < VW_NEAR && bf < VW_NEAR) return
+        var ar = vwCam[0]
+        var au = vwCam[1]
+        var br = vwCam[3]
+        var bu = vwCam[4]
+        if (af < VW_NEAR) {
+            val t = (VW_NEAR - af) / (bf - af)
+            ar += (br - ar) * t
+            au += (bu - au) * t
+            af = VW_NEAR
+        } else if (bf < VW_NEAR) {
+            val t = (VW_NEAR - bf) / (af - bf)
+            br += (ar - br) * t
+            bu += (au - bu) * t
+            bf = VW_NEAR
+        }
+        val n = vwLineN[band]
+        if (n + 4 > VW_MAX_SEGS * 4) return
+        val arr = vwLines[band]
+        arr[n] = (vwCX + vwFocal * ar / af).coerceIn(-OFFSCREEN, OFFSCREEN)
+        arr[n + 1] = (vwCY - vwFocal * au / af).coerceIn(-OFFSCREEN, OFFSCREEN)
+        arr[n + 2] = (vwCX + vwFocal * br / bf).coerceIn(-OFFSCREEN, OFFSCREEN)
+        arr[n + 3] = (vwCY - vwFocal * bu / bf).coerceIn(-OFFSCREEN, OFFSCREEN)
+        vwLineN[band] = n + 4
+    }
+
+    /** Desenha o chão do mundo virtual (em pixels da imagem). No modo normal deixa um buraco onde fica a página da web. */
+    private fun drawVirtualFloor(canvas: Canvas) {
+        canvas.save()
+        if (isWebPanel()) {
+            rect.set(screenX(panelLeft), screenY(panelTop), screenX(panelLeft + panelW), screenY(panelTop + panelH))
+            clipOut(canvas, rect)
+        }
+        if (vwFloorOk) {
+            val sh = vwShader
+            if (sh != null) {
+                vwFloorPaint.shader = sh
+            } else {
+                vwFloorPaint.shader = null
+                vwFloorPaint.color = Color.rgb(14, 14, 16)
+            }
+            canvas.drawPath(vwFloorPath, vwFloorPaint)
+            vwFloorPaint.shader = null
+        }
+        vwLinePaint.strokeWidth = VW_LINE_W
+        for (b in 0 until VW_BANDS) {
+            val n = vwLineN[b]
+            if (n == 0) continue
+            val k = 1f - (b + 0.5f) / VW_BANDS
+            val a = (VW_LINE_ALPHA * k * sqrt(k)).toInt().coerceIn(0, 255)
+            if (a < 3) continue
+            vwLinePaint.color = Color.argb(a, 128, 128, 136)
+            canvas.drawLines(vwLines[b], 0, n, vwLinePaint)
+        }
+        canvas.restore()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clipOut(canvas: Canvas, r: RectF) {
+        if (Build.VERSION.SDK_INT >= 26) canvas.clipOutRect(r) else canvas.clipRect(r, Region.Op.DIFFERENCE)
+    }
+
+    /** Monta a mão 3D a partir do texto em HAND_MODEL (uma vez só). */
+    private fun loadVirtualHand() {
+        if (vhLoaded) return
+        vhLoaded = true
+        try {
+            val bytes = Base64.decode(HAND_MODEL, Base64.DEFAULT)
+            val bb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val nv = bb.short.toInt() and 0xFFFF
+            val nt = bb.short.toInt() and 0xFFFF
+            for (k in 0 until 63) vhRest[k] = bb.short / 100f
+            val pos = FloatArray(nv * 3)
+            val b1 = IntArray(nv)
+            val b2 = IntArray(nv)
+            val w = FloatArray(nv)
+            for (v in 0 until nv) {
+                pos[v * 3] = bb.short / 100f
+                pos[v * 3 + 1] = bb.short / 100f
+                pos[v * 3 + 2] = bb.short / 100f
+                b1[v] = (bb.get().toInt() and 0xFF).coerceIn(0, VH_BONES - 1)
+                b2[v] = (bb.get().toInt() and 0xFF).coerceIn(0, VH_BONES - 1)
+                w[v] = (bb.get().toInt() and 0xFF) / 255f
+            }
+            val tri = IntArray(nt * 3)
+            for (k in 0 until nt * 3) tri[k] = (bb.short.toInt() and 0xFFFF).coerceIn(0, nv - 1)
+            // Arestas (para desenhar o contorno claro da mão).
+            val map = HashMap<Long, Int>()
+            val ev = IntArray(nt * 6)
+            val et = IntArray(nt * 6)
+            var ne = 0
+            for (t in 0 until nt) {
+                for (e in 0..2) {
+                    val a = tri[t * 3 + e]
+                    val b = tri[t * 3 + (e + 1) % 3]
+                    val lo = min(a, b)
+                    val hi = max(a, b)
+                    val key = lo.toLong() * 65536L + hi
+                    val found = map[key]
+                    if (found == null) {
+                        map[key] = ne
+                        ev[ne * 2] = lo
+                        ev[ne * 2 + 1] = hi
+                        et[ne * 2] = t
+                        et[ne * 2 + 1] = -1
+                        ne++
+                    } else if (et[found * 2 + 1] < 0) {
+                        et[found * 2 + 1] = t
+                    }
+                }
+            }
+            // Palma no descanso: pulso -> nó do indicador, pulso -> nó do mindinho e a normal da palma.
+            val r = vhRest
+            val e1x = r[15] - r[0]
+            val e1y = r[16] - r[1]
+            val e1z = r[17] - r[2]
+            val e2x = r[51] - r[0]
+            val e2y = r[52] - r[1]
+            val e2z = r[53] - r[2]
+            var nx = e1y * e2z - e1z * e2y
+            var ny = e1z * e2x - e1x * e2z
+            var nz = e1x * e2y - e1y * e2x
+            val nl = sqrt(nx * nx + ny * ny + nz * nz)
+            val l1 = sqrt(e1x * e1x + e1y * e1y + e1z * e1z)
+            nx = nx / nl * l1
+            ny = ny / nl * l1
+            nz = nz / nl * l1
+            vhT9[0] = e1x; vhT9[1] = e2x; vhT9[2] = nx
+            vhT9[3] = e1y; vhT9[4] = e2y; vhT9[5] = ny
+            vhT9[6] = e1z; vhT9[7] = e2z; vhT9[8] = nz
+            if (!invert3(vhT9, vhErInv)) return
+            for (b in 0 until VH_BONES) {
+                val a = VH_BONE_A[b]
+                vhBoneO[b * 3] = r[a * 3]
+                vhBoneO[b * 3 + 1] = r[a * 3 + 1]
+                vhBoneO[b * 3 + 2] = r[a * 3 + 2]
+            }
+            vhPos = pos
+            vhB1 = b1
+            vhB2 = b2
+            vhW = w
+            vhTri = tri
+            vhEdgeV = ev
+            vhEdgeT = et
+            vhEdgeN = ne
+            vhOut = Array(VH_HANDS) { FloatArray(nv * 3) }
+            vhVis = Array(VH_HANDS) { BooleanArray(nt) }
+            vhCol = Array(VH_HANDS) { IntArray(nt) }
+            vhOrd = Array(VH_HANDS) { IntArray(nt) }
+            vhDepth = FloatArray(nt)
+            vhPaths = Array(VH_HANDS) { Array(nt) { Path() } }
+            vhRim = Array(VH_HANDS) { FloatArray(ne * 4) }
+            vhNV = nv
+            vhNT = nt
+        } catch (e: Exception) {
+            vhNV = 0
+            vhNT = 0
+        }
+    }
+
+    /** out = inversa da matriz 3x3 m (em linha). false se não tem inversa. */
+    private fun invert3(m: FloatArray, out: FloatArray): Boolean {
+        val c0 = m[4] * m[8] - m[5] * m[7]
+        val c1 = m[5] * m[6] - m[3] * m[8]
+        val c2 = m[3] * m[7] - m[4] * m[6]
+        val det = m[0] * c0 + m[1] * c1 + m[2] * c2
+        if (abs(det) < 1e-9f) return false
+        val id = 1f / det
+        out[0] = c0 * id
+        out[1] = (m[2] * m[7] - m[1] * m[8]) * id
+        out[2] = (m[1] * m[5] - m[2] * m[4]) * id
+        out[3] = c1 * id
+        out[4] = (m[0] * m[8] - m[2] * m[6]) * id
+        out[5] = (m[2] * m[3] - m[0] * m[5]) * id
+        out[6] = c2 * id
+        out[7] = (m[1] * m[6] - m[0] * m[7]) * id
+        out[8] = (m[0] * m[4] - m[1] * m[3]) * id
+        return true
+    }
+
+    /** Prepara as mãos 3D deste quadro (uma vez só; os dois olhos desenham as mesmas). */
+    private fun prepareVirtualHands(iw: Float, ih: Float) {
+        vhCount = 0
+        loadVirtualHand()
+        if (vhNT == 0) return
+        val res = result ?: return
+        val hands = res.landmarks()
+        val hd = try {
+            res.handedness()
+        } catch (e: Exception) {
+            null
+        }
+        var slot = 0
+        for ((idx, hand) in hands.withIndex()) {
+            if (slot >= VH_HANDS) break
+            if (hand.size < 21) continue
+            for (k in 0 until 21) {
+                vhJ[k * 3] = hand[k].x() * iw
+                vhJ[k * 3 + 1] = hand[k].y() * ih
+                vhJ[k * 3 + 2] = hand[k].z() * iw
+            }
+            var label = ""
+            if (hd != null && idx < hd.size && hd[idx].isNotEmpty()) label = hd[idx][0].categoryName() ?: ""
+            // O modelo é uma mão direita. O MediaPipe chama de "Left" a mão que, na imagem, tem o formato de uma mão
+            // direita (ele imagina a imagem espelhada). A outra mão é o modelo espelhado.
+            val hsign = (if (label.equals("Left", ignoreCase = true)) 1f else -1f) * VH_HAND_FLIP
+            if (buildVirtualHand(slot, hsign)) {
+                vhHandIdx[slot] = idx
+                slot++
+            }
+        }
+        vhCount = slot
+    }
+
+    /**
+     * Leva a mão do modelo até a sua: a palma acompanha o pulso e os nós do indicador e do mindinho, e cada pedaço de
+     * dedo acompanha a junta onde começa e para onde aponta. hsign = -1 espelha o modelo (a outra mão).
+     */
+    private fun buildVirtualHand(h: Int, hsign: Float): Boolean {
+        val r = vhRest
+        val j = vhJ
+        // Normal da palma no descanso e agora.
+        val nr = FloatArray(3)
+        val nc = FloatArray(3)
+        if (!palmNormal(r, nr) || !palmNormal(j, nc)) return false
+        val sRest = dist3(r, 0, 5) + dist3(r, 0, 9) + dist3(r, 0, 17)
+        val sCur = dist3(j, 0, 5) + dist3(j, 0, 9) + dist3(j, 0, 17)
+        if (sRest < 1e-4f || sCur < 4f) return false
+        val s = sCur / sRest
+
+        // Osso 0: a palma inteira (pulso e costas da mão).
+        val l1 = dist3(r, 0, 5) * s
+        val ex1 = j[15] - j[0]
+        val ey1 = j[16] - j[1]
+        val ez1 = j[17] - j[2]
+        val ex2 = j[51] - j[0]
+        val ey2 = j[52] - j[1]
+        val ez2 = j[53] - j[2]
+        val ex3 = nc[0] * hsign * l1
+        val ey3 = nc[1] * hsign * l1
+        val ez3 = nc[2] * hsign * l1
+        val iv = vhErInv
+        for (c in 0..2) {
+            vhBoneM[c] = ex1 * iv[c] + ex2 * iv[3 + c] + ex3 * iv[6 + c]
+            vhBoneM[3 + c] = ey1 * iv[c] + ey2 * iv[3 + c] + ey3 * iv[6 + c]
+            vhBoneM[6 + c] = ez1 * iv[c] + ez2 * iv[3 + c] + ez3 * iv[6 + c]
+        }
+        vhBoneC[0] = j[0]
+        vhBoneC[1] = j[1]
+        vhBoneC[2] = j[2]
+
+        // Ossos 1 a 15: os pedaços dos dedos.
+        val xr = FloatArray(3)
+        val yr = FloatArray(3)
+        val zr = FloatArray(3)
+        val xc = FloatArray(3)
+        val yc = FloatArray(3)
+        val zc = FloatArray(3)
+        for (b in 1 until VH_BONES) {
+            val a = VH_BONE_A[b]
+            val e = VH_BONE_C[b]
+            val lr = boneFrame(r, a, e, nr, xr, yr, zr)
+            val lc = boneFrame(j, a, e, nc, xc, yc, zc)
+            if (lr < 1e-4f || lc < 1e-4f) return false
+            val sl = (lc / lr).coerceIn(0.6f * s, 1.6f * s)
+            val sy = hsign * s
+            val o = b * 9
+            for (row in 0..2) {
+                for (col in 0..2) {
+                    vhBoneM[o + row * 3 + col] = xc[row] * sl * xr[col] + yc[row] * sy * yr[col] + zc[row] * s * zr[col]
+                }
+            }
+            vhBoneC[b * 3] = j[a * 3]
+            vhBoneC[b * 3 + 1] = j[a * 3 + 1]
+            vhBoneC[b * 3 + 2] = j[a * 3 + 2]
+        }
+
+        // Vértices: cada um segue o seu osso (e, perto das juntas, um pouco do osso vizinho).
+        val out = vhOut[h]
+        val pos = vhPos
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (v in 0 until vhNV) {
+            val px = pos[v * 3]
+            val py = pos[v * 3 + 1]
+            val pz = pos[v * 3 + 2]
+            val w1 = vhW[v]
+            var qx = 0f
+            var qy = 0f
+            var qz = 0f
+            for (pass in 0..1) {
+                val b = if (pass == 0) vhB1[v] else vhB2[v]
+                val w = if (pass == 0) w1 else 1f - w1
+                if (w <= 0f) continue
+                val dx = px - vhBoneO[b * 3]
+                val dy = py - vhBoneO[b * 3 + 1]
+                val dz = pz - vhBoneO[b * 3 + 2]
+                val m = b * 9
+                qx += w * (vhBoneC[b * 3] + vhBoneM[m] * dx + vhBoneM[m + 1] * dy + vhBoneM[m + 2] * dz)
+                qy += w * (vhBoneC[b * 3 + 1] + vhBoneM[m + 3] * dx + vhBoneM[m + 4] * dy + vhBoneM[m + 5] * dz)
+                qz += w * (vhBoneC[b * 3 + 2] + vhBoneM[m + 6] * dx + vhBoneM[m + 7] * dy + vhBoneM[m + 8] * dz)
+            }
+            out[v * 3] = qx
+            out[v * 3 + 1] = qy
+            out[v * 3 + 2] = qz
+            if (qx < minX) minX = qx
+            if (qx > maxX) maxX = qx
+            if (qy < minY) minY = qy
+            if (qy > maxY) maxY = qy
+        }
+        vhBox[h][0] = minX
+        vhBox[h][1] = minY
+        vhBox[h][2] = maxX
+        vhBox[h][3] = maxY
+
+        // Triângulos virados para você: cor (escuro no meio, claro na beirada, como a mão do Meta Quest) e distância.
+        val tri = vhTri
+        val vis = vhVis[h]
+        val col = vhCol[h]
+        val ord = vhOrd[h]
+        val paths = vhPaths[h]
+        val lx = 0.25f
+        val ly = -0.55f
+        val lz = -0.8f
+        val ll = sqrt(lx * lx + ly * ly + lz * lz)
+        var n = 0
+        for (t in 0 until vhNT) {
+            val ia = tri[t * 3] * 3
+            val ib = tri[t * 3 + 1] * 3
+            val ic = tri[t * 3 + 2] * 3
+            val ux = out[ib] - out[ia]
+            val uy = out[ib + 1] - out[ia + 1]
+            val uz = out[ib + 2] - out[ia + 2]
+            val wx = out[ic] - out[ia]
+            val wy = out[ic + 1] - out[ia + 1]
+            val wz = out[ic + 2] - out[ia + 2]
+            val nx = (uy * wz - uz * wy) * hsign
+            val ny = (uz * wx - ux * wz) * hsign
+            val nz = (ux * wy - uy * wx) * hsign
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            vis[t] = len > 1e-6f && nz < 0f
+            if (!vis[t]) continue
+            val edge = 1f - abs(nz) / len
+            var kk = ((edge - 0.55f) / 0.4f).coerceIn(0f, 1f)
+            kk = kk * kk * (3f - 2f * kk)
+            val light = 0.85f + 0.25f * max(0f, (nx * lx + ny * ly + nz * lz) / (len * ll))
+            val cr = 52f * light * (1f - kk) + 240f * kk
+            val cg = 56f * light * (1f - kk) + 244f * kk
+            val cb = 64f * light * (1f - kk) + 252f * kk
+            col[t] = Color.rgb(min(255, cr.toInt()), min(255, cg.toInt()), min(255, cb.toInt()))
+            vhDepth[t] = out[ia + 2] + out[ib + 2] + out[ic + 2]
+            val p = paths[t]
+            p.reset()
+            p.moveTo(out[ia], out[ia + 1])
+            p.lineTo(out[ib], out[ib + 1])
+            p.lineTo(out[ic], out[ic + 1])
+            p.close()
+            ord[n++] = t
+        }
+        // De trás (z grande) para a frente.
+        for (a in 1 until n) {
+            val v = ord[a]
+            var b = a - 1
+            while (b >= 0 && vhDepth[ord[b]] < vhDepth[v]) {
+                ord[b + 1] = ord[b]
+                b--
+            }
+            ord[b + 1] = v
+        }
+        vhOrdN[h] = n
+
+        // Contorno: arestas entre um triângulo que você vê e um que não vê (ou na borda do modelo).
+        val rim = vhRim[h]
+        var rn = 0
+        for (e in 0 until vhEdgeN) {
+            val t1 = vhEdgeT[e * 2]
+            val t2 = vhEdgeT[e * 2 + 1]
+            val v1 = vis[t1]
+            val v2 = t2 >= 0 && vis[t2]
+            if (v1 == v2) continue
+            val a = vhEdgeV[e * 2] * 3
+            val b = vhEdgeV[e * 2 + 1] * 3
+            rim[rn] = out[a]
+            rim[rn + 1] = out[a + 1]
+            rim[rn + 2] = out[b]
+            rim[rn + 3] = out[b + 1]
+            rn += 4
+        }
+        vhRimN[h] = rn
+        vhTipX[h] = j[INDEX_TIP * 3]
+        vhTipY[h] = j[INDEX_TIP * 3 + 1]
+        vhTipR[h] = hypot(j[27] - j[0], j[28] - j[1]) * 0.045f
+        return true
+    }
+
+    /** Normal da palma (pulso, nó do indicador e nó do mindinho), tamanho 1. */
+    private fun palmNormal(p: FloatArray, out: FloatArray): Boolean {
+        val ax = p[15] - p[0]
+        val ay = p[16] - p[1]
+        val az = p[17] - p[2]
+        val bx = p[51] - p[0]
+        val by = p[52] - p[1]
+        val bz = p[53] - p[2]
+        val nx = ay * bz - az * by
+        val ny = az * bx - ax * bz
+        val nz = ax * by - ay * bx
+        val l = sqrt(nx * nx + ny * ny + nz * nz)
+        if (l < 1e-6f) return false
+        out[0] = nx / l
+        out[1] = ny / l
+        out[2] = nz / l
+        return true
+    }
+
+    private fun dist3(p: FloatArray, a: Int, b: Int): Float {
+        val dx = p[b * 3] - p[a * 3]
+        val dy = p[b * 3 + 1] - p[a * 3 + 1]
+        val dz = p[b * 3 + 2] - p[a * 3 + 2]
+        return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    /**
+     * Eixos de um pedaço de dedo (da junta a até a junta e): x = para onde o dedo aponta, y = a normal da palma
+     * (deixada em ângulo reto com x) e z = o terceiro. Devolve o comprimento do pedaço.
+     */
+    private fun boneFrame(p: FloatArray, a: Int, e: Int, n: FloatArray, x: FloatArray, y: FloatArray, z: FloatArray): Float {
+        x[0] = p[e * 3] - p[a * 3]
+        x[1] = p[e * 3 + 1] - p[a * 3 + 1]
+        x[2] = p[e * 3 + 2] - p[a * 3 + 2]
+        val l = sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2])
+        if (l < 1e-6f) return 0f
+        x[0] /= l
+        x[1] /= l
+        x[2] /= l
+        val d = n[0] * x[0] + n[1] * x[1] + n[2] * x[2]
+        y[0] = n[0] - x[0] * d
+        y[1] = n[1] - x[1] * d
+        y[2] = n[2] - x[2] * d
+        var yl = sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2])
+        if (yl < 1e-4f) {
+            // O dedo aponta na direção da normal da palma: usa qualquer direção em ângulo reto.
+            y[0] = -x[1]
+            y[1] = x[0]
+            y[2] = 0f
+            yl = sqrt(y[0] * y[0] + y[1] * y[1])
+            if (yl < 1e-4f) {
+                y[0] = 1f
+                y[1] = 0f
+                yl = 1f
+            }
+        }
+        y[0] /= yl
+        y[1] /= yl
+        y[2] /= yl
+        z[0] = x[1] * y[2] - x[2] * y[1]
+        z[1] = x[2] * y[0] - x[0] * y[2]
+        z[2] = x[0] * y[1] - x[1] * y[0]
+        return l
+    }
+
+    /** Desenha a mão 3D h (preparada em pixels da imagem) numa região da tela. */
+    private fun drawVirtualHand(canvas: Canvas, h: Int, scale: Float, ox: Float, oy: Float) {
+        val n = vhOrdN[h]
+        if (n == 0) return
+        val bx = vhBox[h]
+        val pad = 8f
+        canvas.saveLayerAlpha(
+            ox + bx[0] * scale - pad, oy + bx[1] * scale - pad, ox + bx[2] * scale + pad, oy + bx[3] * scale + pad,
+            VH_ALPHA
+        )
+        canvas.translate(ox, oy)
+        canvas.scale(scale, scale)
+        val ord = vhOrd[h]
+        val col = vhCol[h]
+        val paths = vhPaths[h]
+        for (i in 0 until n) {
+            val t = ord[i]
+            vhFillPaint.color = col[t]
+            canvas.drawPath(paths[t], vhFillPaint)
+        }
+        vhRimPaint.strokeWidth = VH_RIM_W / scale
+        if (vhRimN[h] > 0) canvas.drawLines(vhRim[h], 0, vhRimN[h], vhRimPaint)
+        canvas.restore()
+        // Pontinho branco na ponta do indicador (é ele que encosta nos ícones).
+        fillPaint.color = Color.argb(230, 255, 255, 255)
+        canvas.drawCircle(ox + vhTipX[h] * scale, oy + vhTipY[h] * scale, max(vhTipR[h] * scale, 3f), fillPaint)
+    }
+
+    /** Desenho dos cartões da aba "Mundo": uma câmera (mundo real) ou o chão quadriculado (mundo virtual). */
+    private fun drawWorldCard(canvas: Canvas, o: Int, cx: Float, cy: Float, sz: Float) {
+        if (o == 0) {
+            fillPaint.color = Color.argb(235, 255, 255, 255)
+            rect.set(cx - sz * 0.45f, cy - sz * 0.88f, cx + sz * 0.15f, cy - sz * 0.45f)
+            canvas.drawRoundRect(rect, sz * 0.12f, sz * 0.12f, fillPaint)
+            rect.set(cx - sz * 1.1f, cy - sz * 0.62f, cx + sz * 1.1f, cy + sz * 0.72f)
+            canvas.drawRoundRect(rect, sz * 0.25f, sz * 0.25f, fillPaint)
+            fillPaint.color = Color.rgb(60, 70, 90)
+            canvas.drawCircle(cx, cy + sz * 0.05f, sz * 0.44f, fillPaint)
+            fillPaint.color = Color.rgb(120, 170, 230)
+            canvas.drawCircle(cx, cy + sz * 0.05f, sz * 0.27f, fillPaint)
+        } else {
+            val w = sz * 1.3f
+            val top = cy - sz * 0.9f
+            val bot = cy + sz * 0.8f
+            rect.set(cx - w, top, cx + w, bot)
+            fillPaint.color = Color.rgb(6, 6, 8)
+            canvas.drawRoundRect(rect, sz * 0.2f, sz * 0.2f, fillPaint)
+            canvas.save()
+            canvas.clipRect(rect)
+            val hor = top + (bot - top) * 0.38f
+            vwLinePaint.strokeWidth = max(1f, sz * 0.045f)
+            for (k in 1..5) {
+                val t = k / 5f
+                val y = hor + (bot - hor) * t * t
+                vwLinePaint.color = Color.argb((60 + 150 * t).toInt(), 140, 140, 150)
+                canvas.drawLine(cx - w, y, cx + w, y, vwLinePaint)
+            }
+            vwLinePaint.color = Color.argb(170, 140, 140, 150)
+            for (k in -4..4) canvas.drawLine(cx + k * w * 0.07f, hor, cx + k * w * 0.55f, bot, vwLinePaint)
+            canvas.restore()
+            canvas.drawRoundRect(rect, sz * 0.2f, sz * 0.2f, glassRingPaint)
+        }
+    }
+
     // ---------- desenhos dos ícones (tudo feito com formas simples, em branco) ----------
 
     private fun glyphGear(canvas: Canvas, cx: Float, cy: Float, r: Float, hole: Int) {
@@ -5375,6 +6187,37 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         const val LAYOUT_COUNT = 5
         val LAYOUT_ORDER = intArrayOf(LAYOUT_GRID, LAYOUT_HORIZONTAL, LAYOUT_ARC, LAYOUT_VERTICAL, LAYOUT_WRIST)   // ordem dos cartões
         const val OPT_MAX = 5         // maior número de cartões de escolha numa aba
+        const val TAB_COUNT = 3       // abas das configurações: Mão, Menu e Mundo
+        const val WORLD_COUNT = 2     // cartões da aba Mundo: Câmera e Mundo virtual
+
+        // Mundo virtual (experimental): valores para mudar
+        const val VW_EYE_H = 1.6f         // altura dos seus olhos acima do chão (metros)
+        const val VW_CELL = 0.5f          // tamanho de cada quadrado do chão (metros)
+        const val VW_RADIUS = 12f         // até onde o chão vai (metros); depois some no escuro
+        const val VW_BANDS = 8            // degraus do "sumir ao longe" das linhas
+        const val VW_MAX_SEGS = 2600      // pedaços de linha por degrau (no máximo)
+        const val VW_NEAR = 0.05f         // o que fica mais perto que isso da câmera é cortado
+        const val VW_PITCH0 = 0.30f       // sem o 3D: quanto a câmera olha para baixo (radianos)
+        const val VW_FADE_NEAR = 0.6f     // o chão é mais claro até aqui (metros à sua frente)...
+        const val VW_FADE_FAR = 9f        // ...e fica preto aqui
+        const val VW_LINE_ALPHA = 165     // força das linhas do chão (0 a 255)
+        const val VW_LINE_W = 1.3f        // grossura das linhas (pixels da imagem da câmera)
+        val VW_FLOOR_COLOR = Color.rgb(46, 46, 50)   // cor do chão perto de você
+
+        // Mão 3D do mundo virtual
+        const val VH_HANDS = 2            // quantas mãos 3D (o MediaPipe acha até 2)
+        const val VH_BONES = 16           // palma + 3 pedaços em cada um dos 5 dedos
+        const val VH_ALPHA = 215          // transparência da mão 3D (0 a 255)
+        const val VH_RIM_W = 2.2f         // grossura do contorno claro (pixels da tela)
+        const val VH_HAND_FLIP = 1f       // se a mão aparecer "do avesso" (palma no lugar das costas), troque para -1f
+        // Osso b vai da junta VH_BONE_A[b] até a junta VH_BONE_C[b] (pontos do MediaPipe). O osso 0 é a palma.
+        val VH_BONE_A = intArrayOf(0, 1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19)
+        val VH_BONE_C = intArrayOf(0, 2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20)
+        // Mão "Hand (low poly)" de scribbletoad (https://sketchfab.com/3d-models/hand-low-poly-d6c802a74a174c8c805deb20186d1877),
+        // licença CC BY 4.0. 398 vértices e 786 triângulos. Formato: quantidade de vértices e de triângulos (2 bytes cada);
+        // os 21 pontos do MediaPipe no modelo; cada vértice (x, y, z em centésimos, 16 bits; osso 1, osso 2 e peso do
+        // osso 1, 1 byte cada); cada triângulo (3 vértices, 16 bits).
+        const val HAND_MODEL = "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BgAB4Zz/ifnXAQAA/6n/ufuBBQAB+isAmfVhBgAA/ysAxAXPAQAA/0AA3/dIBAAA/90AFPw4AQAA/w4Bgf0rBAAA/4YBngKN+QAA/zUCfQTlAwAA/70DWQFg+wAA/y4FRAKhAgAA/60FBQHO/gAA/88ABQEUAc8AFAEGAQYBAgHIAAYByADPAAIBDAHdAAIB3QDIAMgA3QCyAMgAsgC6AC8BJQEtAS8BLQEyASMBNwEsASMBLAEdAR0BLAEpAR0BKQEXARcBKQEoARcBKAEeAS8BOAFUAS8BVAFJAQQBEgHxAAQB8QDTABABGwESARABEgEEATIBNgE4ATIBOAEvATgBPAFVATgBVQFUATYBOgE8ATYBPAE4AU4BUQE6AU4BOgE2AVUBewF/AVUBfwFUAXsBdAGAAXsBgAF/AfEA5wDKAPEAygDTAOcA7AAJAecACQEIAdMAyQD+ANMA/gAEAQQB/gAPAQQBDwEQAcoAuQDJAMoAyQDTAPQA7QC5APQAuQDKAMkAwQD4AMkA+AD+AP4A+AALAf4ACwEPAbkAswDBALkAwQDJAO0A6QCzAO0AswC5AMEAsADqAMEA6gD4APgA6gD/APgA/wALAbMAogCwALMAsADBAOkA5ACiAOkAogCzAF0BNwFKAV0BSgGDAUQBYAFHAUQBRwE0ATQBRwFCATQBQgEwAVQBfwF8AVQBfAFJAbAAqADoALAA6ADqAOoA6AD8AOoA/AD/AKIAlwCoAKIAqACwAOQA3gCXAOQAlwCiAKgApgDiAKgA4gDoAOgA4gD6AOgA+gD8AJcAmgCmAJcApgCoAN4A2ACaAN4AmgCXAKYApQDfAKYA3wDiAOIA3wDvAOIA7wD6AJoAjwClAJoApQCmANgAywCPANgAjwCaAN8A1QDZAN8A2QDvAMsAtwB7AMsAewCPAHQBUQFOAXQBTgGAATwBPgFaATwBWgFVAToBRQE+AToBPgE8AVEBVwFFAVEBRQE6AVUBWgFzAVUBcwF7AXsBcwFqAXsBagF0AXQBagFXAXQBVwFRAQUB8ADsAAUB7ADzAAUB8wAWAQUBFgEcAc8A5QDwAM8A8AAFAfAA5QDcAPAA3ADsAJIA3ADlAJIA5QDPAM8AtACUAM8AlACSAKoAtADPAKoAzwDIAFEAlQCqAFEAqgDIALQAqgCVALQAlQCUAMgAugBsAMgAbABRALoAsgB5ALoAeQBsALIA3QBmALIAZgB5AAwBEQH3AAwB9wDdAN0A9wCpAN0AqQBmAAEBCQHsAAEB7ADcALcAywDuALcA7gDQAO4AywDYAO4A2ADyAPIA2ADeAPIA3gD1APUA3gDkAPUA5AD2APYA5ADpAPYA6QADAQMB6QDtAAMB7QAHAQcB7QD0AAcB9AANAfQACAEVAfQAFQENAdkA1QChANkAoQDQAI0AowClAI0ApQCPAMcA3wClAMcApQCjAHgAewChAHgAoQCRAL8AxwCjAL8AowCRAJEAowCNAJEAjQB4AI0AjwB7AI0AewB4AMcAvwDVAMcA1QDfAAkBAQEKAQkBCgEYAZUA4wDrAJUA6wCUABEBDAEeAREBHgEfAQwBAgEXAQwBFwEeAQIBBgEdAQIBHQEXAREBGgEOAREBDgH3APcADgHXAPcA1wCpAB8BJwEaAR8BGgERAdsA0gBsANsAbAB5ABYBIAEmARYBJgEcASABGAEkASABJAEmARgBCgEhARgBIQEkAQoB6wDjAAoB4wD7AOcA8QDzAOcA8wDsAPEAEgEWAfEAFgHzABYBEgEbARYBGwEgAdkA0ADuANkA7gDvAO8A7gDyAO8A8gD6APoA8gD1APoA9QD8APwA9QD2APwA9gD/AP8A9gADAf8AAwELAQsBAwEHAQsBBwEPAQ8BBwENAQ8BDQEQAQ0BFQEbAQ0BGwEQAbcA0AChALcAoQB7AL8AkQChAL8AoQDVAOcACAH0AOcA9ADKACABGwEVASABFQEYARgBFQEIARgBCAEJAZ8A1ACEAJ8AhABHAOYA+QDUAOYA1ACfAIQAiwA+AIQAPgBHAIsAlADrAIsA6wDWAEcANgCMAEcAjACfAJ8AjADOAJ8AzgDmAD4ALwA2AD4ANgBHAK4AoAAvAK4ALwA+ADYAMgB/ADYAfwCMAIwAfwDMAIwAzADOAC8AKwAyAC8AMgA2AKAAnAArAKAAKwAvADIANQCCADIAggB/AH8AggDEAH8AxADMACsAOgA1ACsANQAyAJwAmwA6AJwAOgArADUAJwByADUAcgCCAIIAcgC4AIIAuADEADoAMQAnADoAJwA1AJsAkAAxAJsAMQA6ACcAIwBnACcAZwByAHIAZwCvAHIArwC4ADEANAAjADEAIwAnAJAAhQA0AJAANAAxACMAMABqACMAagBnAGcAagCYAGcAmACvADQALAAwADQAMAAjAIUAZQAsAIUALAA0AGoAWABwAGoAcACYAGUAUAAfAGUAHwAsAFAAZQCnAFAApwBoAKcAZQCFAKcAhQCsAKwAhQCQAKwAkAC2ALYAkACbALYAmwC+AL4AmwCcAL4AnAC8ALwAnACgALwAoADGAMYAoACuAMYArgDaAK4A1gD9AK4A/QDaAHAAWAAhAHAAIQBoAB4ALgAwAB4AMAAsAEwAagAwAEwAMAAuABYAHwAhABYAIQAYADkATAAuADkALgAYABgALgAeABgAHgAWAB4ALAAfAB4AHwAWAEwAOQBYAEwAWABqAIsAhACSAIsAkgCUAIQA1ADcAIQA3ACSANwA1AD5ANwA+QABAXAAaACnAHAApwCYAJgApwCsAJgArACvAK8ArAC2AK8AtgC4ALgAtgC+ALgAvgDEAMQAvgC8AMQAvADMAMwAvADGAMwAxgDOAM4AxgDaAM4A2gDmANoA/QD5ANoA+QDmAFAAaAAhAFAAIQAfADkAGAAhADkAIQBYAIsA1gCuAIsArgA+AAEB+QD9AAEB/QAKAQoB/QDWAAoB1gDrAFYAaQBGAFYARgAlAMAA0QBpAMAAaQBWAEYAVAAkAEYAJAAlAFQAbADSAFQA0gDCACUAFQBPACUATwBWAFYATwCtAFYArQDAACQAGwAVACQAFQAlAI4AcwAbAI4AGwAkABUAAgBEABUARABPAE8ARACeAE8AngCtABsADQACABsAAgAVAHMAYwANAHMADQAbAAIAAQA4AAIAOABEAEQAOACAAEQAgACeAA0ACAABAA0AAQACAGMAYgAIAGMACAANAAEAAAA7AAEAOwA4ADgAOwB9ADgAfQCAAAgACgAAAAgAAAABAGIAXgAKAGIACgAIAAAAAwBBAAAAQQA7ADsAQQB+ADsAfgB9AAoAFwADAAoAAwAAAF4AYQAXAF4AFwAKAAMAEABSAAMAUgBBAEEAUgCGAEEAhgB+ABcAHQAQABcAEAADAGEAXQAdAGEAHQAXAFIAUwBxAFIAcQCGAF0AVwApAF0AKQAdAFcAXQCWAFcAlgB2AJYAXQBhAJYAYQCHAIcAYQBeAIcAXgCIAIgAXgBiAIgAYgCJAIkAYgBjAIkAYwCZAJkAYwBzAJkAcwCrAKsAcwCOAKsAjgDFAI4AwgDgAI4A4ADFAHEAUwBAAHEAQAB2ABkAHAAQABkAEAAdADwAUgAQADwAEAAcACIAKQBAACIAQAAoAEIAPAAcAEIAHAAoACgAHAAZACgAGQAiABkAHQApABkAKQAiADwAQgBTADwAUwBSAFQARgBRAFQAUQBsAEYAaQCVAEYAlQBRAJUAaQDRAJUA0QDjAHEAdgCWAHEAlgCGAIYAlgCHAIYAhwB+AH4AhwCIAH4AiAB9AH0AiACJAH0AiQCAAIAAiQCZAIAAmQCeAJ4AmQCrAJ4AqwCtAK0AqwDFAK0AxQDAAMUA4ADRAMUA0QDAAFcAdgBAAFcAQAApAEIAKABAAEIAQABTAFQAwgCOAFQAjgAkAOMA0QDgAOMA4AD7APsA4ADCAPsAwgDSAGQAbwBgAGQAYAA9AL0AzQBvAL0AbwBkAGAAawBJAGAASQA9AGsAqQDXAGsA1wC7AD0ALQBbAD0AWwBkAGQAWwC1AGQAtQC9AEkANwAtAEkALQA9AJMAbgA3AJMANwBJAC0AGgBNAC0ATQBbAFsATQCdAFsAnQC1ADcAKgAaADcAGgAtAG4AdAAqAG4AKgA3ABoABwBIABoASABNAE0ASACKAE0AigCdACoADgAHACoABwAaAHQAXAAOAHQADgAqAAcABABKAAcASgBIAEgASgCBAEgAgQCKAA4ACQAEAA4ABAAHAFwAWQAJAFwACQAOAAQABQBFAAQARQBKAEoARQB3AEoAdwCBAAkAFAAFAAkABQAEAFkAVQAUAFkAFAAJAAUACwBLAAUASwBFAEUASwBtAEUAbQB3ABQADwALABQACwAFAFUATgAPAFUADwAUAEsAQwBfAEsAXwBtAE4APwATAE4AEwAPAD8ATgB8AD8AfABaAHwATgBVAHwAVQB1AHUAVQBZAHUAWQB6AHoAWQBcAHoAXACDAIMAXAB0AIMAdACkAKQAdABuAKQAbgCxALEAbgCTALEAkwDDAJMAuwDhAJMA4QDDAF8AQwAgAF8AIABaAAYAEgALAAYACwAPADMASwALADMACwASAAwAEwAgAAwAIAARACYAMwASACYAEgARABEAEgAGABEABgAMAAYADwATAAYAEwAMADMAJgBDADMAQwBLAGsAYABmAGsAZgCpAGAAbwB5AGAAeQBmAHkAbwDNAHkAzQDbAF8AWgB8AF8AfABtAG0AfAB1AG0AdQB3AHcAdQB6AHcAegCBAIEAegCDAIEAgwCKAIoAgwCkAIoApACdAJ0ApACxAJ0AsQC1ALUAsQDDALUAwwC9AMMA4QDNAMMAzQC9AD8AWgAgAD8AIAATACYAEQAgACYAIABDAGsAuwCTAGsAkwBJANsAzQDhANsA4QAAAQAB4QC7AAABuwDXANsAAAH7ANsA+wDSAPsAGQEhAfsAIQEKAQABEwEZAQABGQH7ABMBAAHXABMB1wAOATMBSwEyATMBMgEtARMBIgEqARMBKgEZAQ4BGgEiAQ4BIgETAUsBYwGAAUsBgAFOAWMBSwEzAWMBMwE1AVgBZgFMAVgBTAE5AYQBhgGBAYQBgQF8AUwBbAFjAUwBYwE1ATABQgFTATABUwE7AYsBdwFTAYsBUwGJAUIBRwFyAUIBcgF9AUcBYAGFAUcBhQFyAWABeQGKAWABigGFAXkBiAGMAXkBjAGKAYgBhwGNAYgBjQGMAYcBdwGLAYcBiwGNASEBNQEzASEBMwEkASEBGQEqASEBKgE1AS0BJgEkAS0BJAEzARQBIwEdARQBHQEGATEBIwEUATEBFAElASUBFAEFASUBBQEcAYgBeQFdAYgBXQGDAVoBXgF1AVoBdQFzAXMBdQFrAXMBawFqAT4BPQFeAT4BXgFaAUUBQwE9AUUBPQE+AV4BXwF2AV4BdgF1AXUBdgFtAXUBbQFrAT0BQAFfAT0BXwFeAUMBSAFAAUMBQAE9AV8BYQF6AV8BegF2AXYBegFvAXYBbwFtAUABRgFhAUABYQFfAUgBTQFGAUgBRgFAAXoBeAFwAXoBcAFvAU0BUgFPAU0BTwFGAVIBTQFiAVIBYgFoAWIBTQFIAWIBSAFcAVwBSAFDAVwBQwFZAVkBQwFFAVkBRQFXAXABeAFnAXABZwFoAVABZAFhAVABYQFGAW4BegFhAW4BYQFkAVYBTwFnAVYBZwFpAXEBbgFkAXEBZAFpAWkBZAFQAWkBUAFWAVABRgFPAVABTwFWAW4BcQF4AW4BeAF6AXABaAFiAXABYgFvAW8BYgFcAW8BXAFtAW0BXAFZAW0BWQFrAWsBWQFXAWsBVwFqAVIBaAFnAVIBZwFPAXEBaQFnAXEBZwF4AWABRAFdAWABXQF5ASMBMQFKASMBSgE3AYgBgwGCAYgBggGHAWUBPwErAWUBKwE7ATABKAEpATABKQE0ATQBKQEsATQBLAFEAUQBLAE3AUQBNwFdAR8BHgEoAR8BKAErATIBSwFOATIBTgE2ASUBHAEmASUBJgEtAUwBZgF+AUwBfgFsAS8BSQExAS8BMQElAScBPwFBAScBQQEuAWYBggGGAWYBhgF+ATEBSQFbATEBWwFKAScBHwErAScBKwE/AUwBNQEqAUwBKgE5ATkBKgEiATkBIgEuAS4BIgEaAS4BGgEnAWMBbAGEAWMBhAGAAWwBfgGGAWwBhgGEAXwBfwGAAXwBgAGEAYYBggGDAYYBgwGBAVsBSQF8AVsBfAGBAVsBgQGDAVsBgwFKASsBKAEwASsBMAE7AWUBggFmAWUBZgFYAYcBggFlAYcBZQF3AT8BZQFYAT8BWAFBAUEBWAE5AUEBOQEuAXcBZQE7AXcBOwFTAVMBQgF9AVMBfQGJAQ=="
         const val WRIST_HOLD_MS = 500L   // menu no pulso: se a mão some, espera isso antes de passar para outra mão
         const val TILT_MAX = 0.17f    // inclinação máxima das janelas (radianos, ~10 graus)
         const val ARC_SPREAD = 50f    // barra em arco: abertura de cada lado, em graus
