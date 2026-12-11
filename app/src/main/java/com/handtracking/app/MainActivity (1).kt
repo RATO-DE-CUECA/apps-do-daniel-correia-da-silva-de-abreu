@@ -186,6 +186,8 @@ class MainActivity : AppCompatActivity() {
         previewView = findViewById(R.id.previewView)
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
         overlay = findViewById(R.id.overlay)
+        // Mundo virtual (experimental): a escolha nas configurações liga ou desliga a imagem da câmera.
+        overlay.onVirtualWorld = { previewView.post { applyVirtualUi() } }
         modeButton = findViewById(R.id.modeButton)
         setupWebView()
         setupSensors()
@@ -579,6 +581,16 @@ class MainActivity : AppCompatActivity() {
         flipButton.visibility = if (vrMode) View.GONE else View.VISIBLE
         modeButton.text = if (vrMode) "Modo normal" else "Modo VR Box"
         overlay.clear()
+        applyVirtualUi()
+    }
+
+    /**
+     * Mundo virtual (experimental): no modo normal a imagem da câmera fica invisível (o fundo da tela é preto e o
+     * overlay desenha o chão). A câmera continua ligada por baixo, porque é ela que vê as suas mãos.
+     * No VR Box quem desenha a imagem da câmera é o próprio overlay, então ele mesmo cuida disso.
+     */
+    private fun applyVirtualUi() {
+        previewView.alpha = if (overlay.virtualWorld) 0f else 1f
     }
 
     @Suppress("DEPRECATION")
