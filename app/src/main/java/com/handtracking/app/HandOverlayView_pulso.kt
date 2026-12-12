@@ -5213,9 +5213,12 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
         color = Color.rgb(236, 241, 252)
     }
 
+    private var vwFlip = false             // true = a câmera do mundo virtual estava de cabeça para baixo (giro de 180°) e é corrigida
+
     /**
      * Prepara a câmera e o chão do mundo virtual para este quadro (uma vez só; os dois olhos usam o mesmo).
      * Com o 3D ligado (giroscópio, ou câmera + acelerômetro) a câmera segue a cabeça; sem ele, olha para a frente.
+     * Se o "cima" da tela vier apontando para o chão, vira direita e cima (giro de 180°), para o chão ficar embaixo.
      */
     private fun prepareVirtualWorld(iw: Float, ih: Float) {
         val r = rot
@@ -5227,7 +5230,19 @@ class HandOverlayView(context: Context, attrs: AttributeSet?) : View(context, at
                 vwRight[k] = r[k * 3] * eRight[0] + r[k * 3 + 1] * eRight[1] + r[k * 3 + 2] * eRight[2]
                 vwUp[k] = r[k * 3] * eUp[0] + r[k * 3 + 1] * eUp[1] + r[k * 3 + 2] * eUp[2]
             }
+            // O "cima" da tela precisa apontar para o céu. Se aponta para o chão, a câmera está virada de cabeça para baixo.
+            // Só troca quando está bem claro (não fica alternando quando você olha quase reto para baixo).
+            val upZ = vwUp[2]
+            if (!vwFlip && upZ < -0.35f) vwFlip = true
+            else if (vwFlip && upZ > 0.35f) vwFlip = false
+            if (vwFlip) {
+                for (k in 0..2) {
+                    vwRight[k] = -vwRight[k]
+                    vwUp[k] = -vwUp[k]
+                }
+            }
         } else {
+            vwFlip = false
             val p = VW_PITCH0
             vwFwd[0] = 0f
             vwFwd[1] = cos(p)
